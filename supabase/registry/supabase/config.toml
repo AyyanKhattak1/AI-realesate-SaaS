@@ -1,0 +1,2 @@
+# Separate Supabase CLI workspace for the Central Registry project.
+project_id = "uqabai-central-registry"

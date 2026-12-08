@@ -1,0 +1,513 @@
+import assert from 'node:assert/strict';
+import { GeminiProvider, GeminiProviderError } from '../src/providers/ai/gemini-provider.ts';
+import { ToolRegistry, TOOL_NAMES } from '../src/modules/chat/tool-registry.ts';
+import { resetEnvCacheForTesting } from '../src/lib/env.ts';
+import type { AIMessage } from '../src/types/providers.ts';
+
+let passed = 0;
+const failures: string[] = [];
+
+async function test(name: string, run: () => void | Promise<void>): Promise<void> {
+  try {
+    await run();
+    passed++;
+    console.log(`PASS ${name}`);
+  } catch (error) {
+    failures.push(name);
+    console.error(`FAIL ${name}: ${error instanceof Error ? error.message : 'unknown failure'}`);
+  }
+}
+
+function mockFetchResponse(body: Record<string, unknown>, status = 200, statusText = 'OK'): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    statusText,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function mockGeminiCompletion(text?: string, functionCalls?: Array<{ name: string; args?: Record<string, unknown> }>, finishReason = 'STOP') {
+  const parts: Array<Record<string, unknown>> = [];
+  if (text !== undefined) {
+    parts.push({ text });
+  }
+  if (functionCalls && functionCalls.length > 0) {
+    for (const fc of functionCalls) {
+      parts.push({
+        functionCall: {
+          name: fc.name,
+          args: fc.args ?? {},
+        },
+      });
+    }
+  }
+
+  return mockFetchResponse({
+    candidates: [
+      {
+        content: {
+          role: 'model',
+          parts,
+        },
+        finishReason,
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 12,
+      candidatesTokenCount: 6,
+      totalTokenCount: 18,
+    },
+  });
+}
+
+function providerFor(
+  responses: Response[],
+  capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = []
+): GeminiProvider {
+  return new GeminiProvider({
+    apiKey: 'test-gemini-api-key-never-log',
+    model: 'gemini-2.5-flash',
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      let body: Record<string, unknown> = {};
+      try {
+        if (init?.body) {
+          body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        }
+      } catch {
+        // Ignored
+      }
+      capturedRequests.push({ url, body });
+      const nextResponse = responses.shift();
+      if (!nextResponse) {
+        throw new Error('No controlled mock response remaining.');
+      }
+      return nextResponse;
+    },
+  });
+}
+
+async function expectGeminiError(run: () => Promise<unknown>, code: string): Promise<void> {
+  await assert.rejects(
+    run,
+    (error: unknown) => error instanceof GeminiProviderError && error.code === code
+  );
+}
+
+// ---------------------------------------------------------------------------
+// TESTS
+// ---------------------------------------------------------------------------
+
+await test('Gemini SDK requests use the explicitly configured v1beta API version', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const provider = providerFor([mockGeminiCompletion('Version probe complete.')], capturedRequests);
+
+  await provider.generateCompletion([{ role: 'user', content: 'Synthetic API version probe.' }]);
+
+  const requestUrl = new URL(capturedRequests[0]?.url ?? '');
+  assert.equal(requestUrl.pathname, '/v1beta/models/gemini-2.5-flash:generateContent');
+});
+
+await test('normal text completion and usage mapping', async () => {
+  const provider = providerFor([mockGeminiCompletion('Hello from Gemini!')]);
+  const result = await provider.generateCompletion(
+    [{ role: 'user', content: 'Hello' }],
+    { systemPrompt: 'Be a real estate assistant.' }
+  );
+
+  assert.equal(result.message.content, 'Hello from Gemini!');
+  assert.equal(result.finishReason, 'stop');
+  assert.deepEqual(result.usage, {
+    promptTokens: 12,
+    completionTokens: 6,
+    totalTokens: 18,
+  });
+});
+
+await test('single tool call parses functionCall into AIToolCall contract', async () => {
+  const provider = providerFor([
+    mockGeminiCompletion(undefined, [{ name: 'search_properties', args: { city: 'Dubai' } }]),
+  ]);
+
+  const result = await provider.generateCompletion(
+    [{ role: 'user', content: 'Find villas in Dubai' }],
+    {
+      tools: [
+        {
+          name: 'search_properties',
+          description: 'Search catalog',
+          parameters: { type: 'object', properties: { city: { type: 'string' } } },
+        },
+      ],
+    }
+  );
+
+  assert.equal(result.finishReason, 'tool_calls');
+  assert.equal(result.message.toolCalls?.length, 1);
+  assert.equal(result.message.toolCalls[0]?.name, 'search_properties');
+  assert.deepEqual(result.message.toolCalls[0]?.arguments, { city: 'Dubai' });
+  assert.ok(result.message.toolCalls[0]?.id.startsWith('call_search_properties'));
+});
+
+await test('multiple tool calls are preserved in order', async () => {
+  const provider = providerFor([
+    mockGeminiCompletion(undefined, [
+      { name: 'search_properties', args: { city: 'Dubai' } },
+      { name: 'get_property_details', args: { propertyId: 'p-100' } },
+    ]),
+  ]);
+
+  const result = await provider.generateCompletion([{ role: 'user', content: 'Search and inspect' }]);
+
+  assert.equal(result.finishReason, 'tool_calls');
+  assert.equal(result.message.toolCalls?.length, 2);
+  assert.equal(result.message.toolCalls[0]?.name, 'search_properties');
+  assert.equal(result.message.toolCalls[1]?.name, 'get_property_details');
+  assert.deepEqual(result.message.toolCalls[1]?.arguments, { propertyId: 'p-100' });
+});
+
+await test('tool responses and assistant tool calls serialize correctly for multi-turn continuation', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const provider = providerFor(
+    [
+      mockGeminiCompletion(undefined, [{ name: 'search_properties', args: { city: 'Dubai' } }]),
+      mockGeminiCompletion('I found 3 listings in Dubai.'),
+    ],
+    capturedRequests
+  );
+
+  const first = await provider.generateCompletion([{ role: 'user', content: 'Show villas' }]);
+  assert.equal(first.finishReason, 'tool_calls');
+
+  const history: AIMessage[] = [
+    { role: 'user', content: 'Show villas' },
+    { role: 'assistant', content: first.message.content, toolCalls: first.message.toolCalls },
+    {
+      role: 'tool',
+      toolCallId: first.message.toolCalls![0].id,
+      name: 'search_properties',
+      content: JSON.stringify({ success: true, count: 3 }),
+    },
+  ];
+
+  const second = await provider.generateCompletion(history);
+  assert.equal(second.message.content, 'I found 3 listings in Dubai.');
+
+  // Verify request serialization of second turn
+  const secondRequestBody = capturedRequests[1]?.body;
+  assert.ok(secondRequestBody, 'Second request body was captured');
+  type FRPart = { role: string; parts: Array<Record<string, Record<string, unknown>>> };
+  const contents = secondRequestBody.contents as FRPart[];
+  assert.ok(Array.isArray(contents), 'contents is an array');
+  assert.equal(contents.length, 3);
+  assert.equal(contents[0]?.role, 'user');
+  assert.equal(contents[1]?.role, 'model');
+  assert.ok(contents[1]?.parts?.[0]?.functionCall);
+  assert.equal(contents[2]?.role, 'user');
+  assert.ok(contents[2]?.parts?.[0]?.functionResponse);
+  assert.equal(contents[2]?.parts?.[0]?.functionResponse?.name, 'search_properties');
+  assert.deepEqual(contents[2]?.parts?.[0]?.functionResponse?.response, { success: true, count: 3 });
+});
+
+await test('consecutive tool messages merge into single user turn with multiple functionResponse parts', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const provider = providerFor([mockGeminiCompletion('Both executed.')], capturedRequests);
+
+  const history: AIMessage[] = [
+    { role: 'user', content: 'Compare two properties' },
+    {
+      role: 'assistant',
+      content: '',
+      toolCalls: [
+        { id: 'call_1', name: 'tool_a', arguments: { id: '1' } },
+        { id: 'call_2', name: 'tool_b', arguments: { id: '2' } },
+      ],
+    },
+    { role: 'tool', toolCallId: 'call_1', name: 'tool_a', content: '{"a":1}' },
+    { role: 'tool', toolCallId: 'call_2', name: 'tool_b', content: '{"b":2}' },
+  ];
+
+  await provider.generateCompletion(history);
+
+  const body = capturedRequests[0]?.body;
+  const contents = body?.contents as Array<{ role: string; parts: Array<Record<string, Record<string, unknown>>> }>;
+  assert.equal(contents.length, 3);
+  assert.equal(contents[2]?.role, 'user');
+  assert.equal(contents[2]?.parts?.length, 2, 'Consecutive tool parts merged into single user turn');
+  assert.equal(contents[2]?.parts[0]?.functionResponse?.name, 'tool_a');
+  assert.equal(contents[2]?.parts[1]?.functionResponse?.name, 'tool_b');
+});
+
+await test('registered tool schemas serialize with Gemini-compatible keywords and union behavior', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const registry = new ToolRegistry();
+  const provider = providerFor([mockGeminiCompletion('Schema probe complete.')], capturedRequests);
+  await provider.generateCompletion([{ role: 'user', content: 'Synthetic schema compatibility probe.' }], {
+    tools: registry.getToolDefinitions(),
+  });
+
+  const body = capturedRequests[0]?.body;
+  assert.ok(body, 'Serialized request body was captured by the mock fetch');
+  const declarations = (body.tools as Array<{ functionDeclarations: Array<Record<string, unknown>> }>)[0]?.functionDeclarations;
+  assert.ok(declarations && declarations.length === registry.getToolDefinitions().length, 'All registered tools are serialized');
+  assert.equal(declarations?.length, 11);
+  assert.deepEqual(
+    declarations?.map((declaration) => declaration.name).sort(),
+    Object.values(TOOL_NAMES).sort(),
+    'Provider declarations contain the actual registered tool set',
+  );
+
+  const hasKeyword = (value: unknown, keyword: string): boolean => {
+    if (!value || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, nested]) => key === keyword || hasKeyword(nested, keyword));
+  };
+  assert.equal(hasKeyword(declarations, 'oneOf'), false);
+  assert.equal(hasKeyword(declarations, 'uniqueItems'), false);
+  assert.equal(hasKeyword(declarations, 'additionalProperties'), false);
+
+  const searchDeclaration = declarations.find((declaration) => declaration.name === TOOL_NAMES.SEARCH_PROPERTIES);
+  const searchParameters = searchDeclaration?.parameters as { properties?: Record<string, unknown> } | undefined;
+  const propertyType = searchParameters?.properties?.propertyType as { anyOf?: Array<{ type?: string }> } | undefined;
+  assert.deepEqual(propertyType?.anyOf?.map((schema) => schema.type), ['STRING', 'ARRAY']);
+
+  const compareDeclaration = declarations.find((declaration) => declaration.name === TOOL_NAMES.COMPARE_PROPERTIES);
+  const compareParameters = compareDeclaration?.parameters as { properties?: Record<string, unknown> } | undefined;
+  const propertyIds = compareParameters?.properties?.propertyIds as Record<string, unknown> | undefined;
+  assert.equal(propertyIds?.minItems, '2');
+  assert.equal(propertyIds?.maxItems, '4');
+
+  const finalizeDeclaration = declarations.find((declaration) => declaration.name === TOOL_NAMES.FINALIZE_RESPONSE);
+  const finalizeParameters = finalizeDeclaration?.parameters as { properties?: Record<string, { enum?: string[] }>; required?: string[] } | undefined;
+  assert.deepEqual(finalizeParameters?.properties?.version?.enum, ['response_plan@1']);
+  assert.deepEqual(finalizeParameters?.properties?.speechAct?.enum, ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results']);
+  assert.deepEqual(finalizeParameters?.required, ['version', 'speechAct']);
+});
+
+await test('systemPrompt and message.role === "system" are combined into systemInstruction', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const provider = providerFor([mockGeminiCompletion('Understood.')], capturedRequests);
+
+  await provider.generateCompletion(
+    [
+      { role: 'system', content: 'Internal agency rule: verify price.' },
+      { role: 'user', content: 'Hello' },
+    ],
+    { systemPrompt: 'You are a helpful assistant.' }
+  );
+
+  const body = capturedRequests[0]?.body;
+  const systemInstruction = body?.systemInstruction as { parts: Array<{ text: string }> };
+  assert.ok(systemInstruction?.parts?.[0]?.text.includes('You are a helpful assistant.'));
+  assert.ok(systemInstruction?.parts?.[0]?.text.includes('Internal agency rule: verify price.'));
+});
+
+await test('missing API key throws MISSING_API_KEY when no custom client provided', async () => {
+  resetEnvCacheForTesting();
+  const savedKey = process.env['GEMINI_API_KEY'];
+  delete process.env['GEMINI_API_KEY'];
+  try {
+    const provider = new GeminiProvider({ apiKey: '' });
+    await expectGeminiError(
+      () => provider.generateCompletion([{ role: 'user', content: 'test' }]),
+      'MISSING_API_KEY'
+    );
+  } finally {
+    if (savedKey) process.env['GEMINI_API_KEY'] = savedKey;
+    resetEnvCacheForTesting();
+  }
+});
+
+await test('abort signal aborts request with ABORTED error', async () => {
+  const provider = providerFor([mockGeminiCompletion('test')]);
+  const controller = new AbortController();
+  controller.abort();
+
+  await expectGeminiError(
+    () => provider.generateCompletion([{ role: 'user', content: 'test' }], { signal: controller.signal }),
+    'ABORTED'
+  );
+});
+
+await test('timeout aborts request with TIMEOUT error', async () => {
+  const hangingProvider = new GeminiProvider({
+    apiKey: 'test-key',
+    timeoutMs: 10,
+    fetch: async (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    }),
+  });
+
+  await expectGeminiError(
+    () => hangingProvider.generateCompletion([{ role: 'user', content: 'test' }]),
+    'TIMEOUT'
+  );
+});
+
+await test('HTTP 401 and 403 map to AUTHENTICATION error without leaking secrets', async () => {
+  const provider401 = providerFor([
+    mockFetchResponse({ error: { code: 401, message: 'API_KEY_INVALID: super-secret-key-12345' } }, 401),
+  ]);
+
+  try {
+    await provider401.generateCompletion([{ role: 'user', content: 'test' }]);
+    assert.fail('Expected error to be thrown');
+  } catch (err) {
+    assert(err instanceof GeminiProviderError);
+    assert.equal(err.code, 'AUTHENTICATION');
+    assert(!err.message.includes('super-secret-key-12345'), 'Secret must not be exposed in error message');
+    assert.equal(err.status, 401);
+  }
+});
+
+await test('HTTP 400 retains sanitized unsupported-schema diagnostics', async () => {
+  const provider = providerFor([
+    mockFetchResponse({ error: { code: 400, message: `Invalid JSON payload: unknown name "oneOf" at tools[0].parameters. ${'x'.repeat(300)}` } }, 400),
+  ]);
+  try {
+    await provider.generateCompletion([{ role: 'user', content: 'Please inspect PRIVATE_PROPERTY_REFERENCE' }]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    assert.equal(error.code, 'REQUEST_FAILED');
+    assert.equal(error.status, 400);
+    assert.equal(error.model, 'gemini-2.5-flash');
+    assert.equal(error.diagnostics?.googleCode, 400);
+    assert.match(error.diagnostics?.validationMessage ?? '', /oneOf/);
+    assert.equal((error.diagnostics?.validationMessage?.length ?? 0) <= 240, true);
+    assert.equal(error.message, 'Google Gemini could not process the request.');
+  }
+});
+
+await test('HTTP 400 retains generic validation diagnostics', async () => {
+  const provider = providerFor([
+    mockFetchResponse({ error: { code: 400, message: 'Invalid argument: generationConfig.temperature must be between 0 and 2.' } }, 400),
+  ]);
+  try {
+    await provider.generateCompletion([{ role: 'user', content: 'What homes are available?' }]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    assert.deepEqual(error.diagnostics, {
+      googleCode: 400,
+      validationMessage: 'Invalid argument: generationConfig.temperature must be between 0 and 2.',
+    });
+  }
+});
+
+await test('HTTP 400 diagnostics redact visitor content, credentials, email, and authorization values', async () => {
+  const visitorMessage = 'PRIVATE_VISITOR_LOOKUP_9482';
+  const apiKey = `AIza${'A'.repeat(35)}`;
+  const bearer = 'Bearer private-auth-value-123';
+  const email = 'visitor.private@example.test';
+  const provider = providerFor([
+    mockFetchResponse({
+      error: {
+        code: 400,
+        message: `Invalid value ${visitorMessage}; echoed ${visitorMessage.slice(0, 15)}; api_key=${apiKey}; Authorization: ${bearer}; contact ${email}`,
+      },
+    }, 400),
+  ]);
+  try {
+    await provider.generateCompletion([{ role: 'user', content: visitorMessage }]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    const diagnostic = error.diagnostics?.validationMessage ?? '';
+    for (const secret of [visitorMessage, 'PRIVATE_VISITOR', apiKey, bearer, 'private-auth-value-123', email]) {
+      assert.equal(diagnostic.includes(secret), false, `Diagnostic leaked ${secret}`);
+    }
+    assert.equal(diagnostic.length <= 240, true);
+    assert.equal(error.message, 'Google Gemini could not process the request.');
+  }
+});
+
+await test('sanitizer does not rewrite its visitor marker while redacting later source tokens', async () => {
+  const source = 'Invalid JSON payload received. visitor content redacted.';
+  const provider = providerFor([
+    mockFetchResponse({ error: { code: 400, message: source } }, 400),
+  ]);
+  try {
+    await provider.generateCompletion([{ role: 'user', content: source }]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    assert.equal(error.diagnostics?.validationMessage, '[visitor content redacted]');
+    assert.equal((error.diagnostics?.validationMessage?.length ?? 0) <= 240, true);
+  }
+});
+
+await test('malformed and unexpected HTTP 400 error bodies do not interrupt safe error mapping', async () => {
+  const malformed = providerFor([
+    new Response('not-json', { status: 400, headers: { 'content-type': 'application/json' } }),
+  ]);
+  await assert.rejects(
+    () => malformed.generateCompletion([{ role: 'user', content: 'test' }]),
+    (error: unknown) => error instanceof GeminiProviderError && error.code === 'REQUEST_FAILED' && error.diagnostics === undefined,
+  );
+
+  const unexpected = providerFor([mockFetchResponse({ error: ['unexpected-shape'] }, 400)]);
+  await assert.rejects(
+    () => unexpected.generateCompletion([{ role: 'user', content: 'test' }]),
+    (error: unknown) => error instanceof GeminiProviderError && error.code === 'REQUEST_FAILED' && error.status === 400 && error.diagnostics === undefined,
+  );
+});
+
+await test('HTTP 429 maps to RATE_LIMITED error', async () => {
+  const provider429 = providerFor([
+    mockFetchResponse({ error: { code: 429, message: 'Resource exhausted' } }, 429),
+  ]);
+
+  await expectGeminiError(
+    () => provider429.generateCompletion([{ role: 'user', content: 'test' }]),
+    'RATE_LIMITED'
+  );
+});
+
+await test('HTTP 500+ maps to UNAVAILABLE error', async () => {
+  const provider503 = providerFor([
+    mockFetchResponse({ error: { code: 503, message: 'Service unavailable' } }, 503),
+  ]);
+
+  await expectGeminiError(
+    () => provider503.generateCompletion([{ role: 'user', content: 'test' }]),
+    'UNAVAILABLE'
+  );
+});
+
+await test('empty candidates in response throws INVALID_RESPONSE', async () => {
+  const emptyProvider = providerFor([
+    mockFetchResponse({ candidates: [] }),
+  ]);
+
+  await expectGeminiError(
+    () => emptyProvider.generateCompletion([{ role: 'user', content: 'test' }]),
+    'INVALID_RESPONSE'
+  );
+});
+
+await test('safety finishReason maps to finishReason: "error"', async () => {
+  const safetyProvider = providerFor([
+    mockGeminiCompletion('blocked content', undefined, 'SAFETY'),
+  ]);
+
+  const result = await safetyProvider.generateCompletion([{ role: 'user', content: 'unsafe query' }]);
+  assert.equal(result.finishReason, 'error');
+});
+
+await test('max tokens finishReason maps to finishReason: "length"', async () => {
+  const lengthProvider = providerFor([
+    mockGeminiCompletion('truncated content...', undefined, 'MAX_TOKENS'),
+  ]);
+
+  const result = await lengthProvider.generateCompletion([{ role: 'user', content: 'long query' }]);
+  assert.equal(result.finishReason, 'length');
+});
+
+// ---------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------
+console.log('');
+console.log(`Gemini Provider Results: ${passed} passed, ${failures.length} failed`);
+if (failures.length > 0) {
+  process.exit(1);
+}

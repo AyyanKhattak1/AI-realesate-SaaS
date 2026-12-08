@@ -1,0 +1,62 @@
+
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# Testing
+/coverage
+
+# Next.js
+/.next/
+/out/
+/build
+
+# Environment and secrets
+.env*
+!.env.example
+*.pem
+
+# Vercel
+.vercel/
+
+# Supabase local state
+supabase/.temp/
+supabase/.branches/
+supabase/registry/supabase/.temp/
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.log
+
+# OS files
+.DS_Store
+
+# Private review artifacts
+/production-launch-readiness.md
+/jsonb-fix-review.txt
+/staged-review.txt
+/ersdarksDesktopuqabai-real-estate-agent*
+/docs/MILESTONE_9A_DATABASE_READINESS.md
+# Private internal review documents
+/docs/MILESTONE_9A_CONSENT_TENANT_SECURITY_REVIEW.md
+/docs/MILESTONE_9A_SQL_REVIEW_PACKET.md
+
+# Private infrastructure provisioning files
+/scripts/provision-demo-agency-tenant.ts
+/scripts/provision-staging-agency-a.ts
+/scripts/test-provision-demo-agency-tenant.ts
+/scripts/test-provision-staging-agency-a.ts
+/supabase/registry/supabase/migrations/20261205000000_provision_staging_agency_a.sql

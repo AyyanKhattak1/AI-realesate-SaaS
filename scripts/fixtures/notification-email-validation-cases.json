@@ -1,0 +1,31 @@
+{
+  "valid": [
+    "alice@example.com",
+    "first.last+tag@example.co.uk",
+    "a_b@example.test",
+    "o'brien@example.travel",
+    "a+@example.test",
+    "a@x.eu",
+    "a@sub-domain.example"
+  ],
+  "invalid": [
+    "a..b@example.test",
+    ".ab@example.test",
+    "ab.@example.test",
+    "a@b.c",
+    "a@-bad.example",
+    "a@bad-.example",
+    "a@a-.example",
+    "a@bad..example",
+    "a@.example",
+    "a@example-.test",
+    "a@example.c0m",
+    "a@@example.test",
+    " a@example.test",
+    "a@example.test ",
+    "name @example.test",
+    "a@example.test.",
+    "a@exa_mple.test",
+    "@example.test"
+  ]
+}

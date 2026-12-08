@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/api/internal/cron/zoho-dispatch",
+      "schedule": "0 8 * * *"
+    }
+  ]
+}
+
