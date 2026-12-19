@@ -21,10 +21,20 @@ const routeSchema = z.object({
 const credentialSchema = z.object({ id: uuid, agency_id: uuid, credential_type: z.enum(['supabase_service_role_key', 'postgres_password']), record_version: z.number().int().positive(), revoked_at: z.null() }).strict();
 const usageSchema = z.object({ agency_id: uuid, period_start: z.string(), messages_used: z.number().int().nonnegative(), updated_at: z.string().datetime({ offset: true }) }).strict();
 
+export type RegistryPolicyDiagnosticReason =
+  | 'registry_configuration_unavailable'
+  | 'registry_fetch_failed'
+  | 'registry_http_error'
+  | 'registry_response_invalid'
+  | 'registry_record_invalid';
+
 export class CentralRegistryTenantRepositoryError extends Error {
-  constructor() {
+  readonly diagnosticReason: RegistryPolicyDiagnosticReason;
+
+  constructor(diagnosticReason: RegistryPolicyDiagnosticReason = 'registry_record_invalid') {
     super('Central Tenant Registry is unavailable or contains invalid routing data.');
     this.name = 'CentralRegistryTenantRepositoryError';
+    this.diagnosticReason = diagnosticReason;
   }
 }
 
@@ -121,18 +131,18 @@ export class CentralRegistryTenantRepository implements ITenantRegistryRepositor
   private async rows(path: string): Promise<unknown[]> {
     let database: CentralRegistryDatabaseConfig;
     try { database = this.dependencies.getDatabase(); }
-    catch { throw new CentralRegistryTenantRepositoryError(); }
+    catch { throw new CentralRegistryTenantRepositoryError('registry_configuration_unavailable'); }
     let response: Response;
     try {
       response = await this.fetcher(new URL(`/rest/v1/${path}`, database.supabaseUrl), {
         method: 'GET', headers: createSupabaseRestHeaders(database.serviceRoleKey, { accept: 'application/json' }),
         cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8_000),
       });
-    } catch { throw new CentralRegistryTenantRepositoryError(); }
-    if (!response.ok) throw new CentralRegistryTenantRepositoryError();
+    } catch { throw new CentralRegistryTenantRepositoryError('registry_fetch_failed'); }
+    if (!response.ok) throw new CentralRegistryTenantRepositoryError('registry_http_error');
     let result: unknown;
-    try { result = await response.json(); } catch { throw new CentralRegistryTenantRepositoryError(); }
-    if (!Array.isArray(result)) throw new CentralRegistryTenantRepositoryError();
+    try { result = await response.json(); } catch { throw new CentralRegistryTenantRepositoryError('registry_response_invalid'); }
+    if (!Array.isArray(result)) throw new CentralRegistryTenantRepositoryError('registry_response_invalid');
     return result;
   }
 }

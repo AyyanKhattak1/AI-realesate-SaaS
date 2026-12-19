@@ -14,6 +14,7 @@ import type {
   TenantResolutionResult,
   TenantRegistryRecord,
   TenantEmbedPolicyResult,
+  TenantEmbedPolicyDiagnosticReason,
 } from '../../types/tenant.ts';
 import type { IOriginValidator } from '../../types/security.ts';
 import { embedTokenSchema } from '../../lib/validation/api.ts';
@@ -71,6 +72,22 @@ export interface RegistryTenantResolverDependencies {
 
 const INVALID_TOKEN = 'Agency not found or invalid embed token.';
 const UNAVAILABLE = 'Tenant registry is unavailable.';
+const REGISTRY_POLICY_DIAGNOSTIC_REASONS = [
+  'registry_configuration_unavailable',
+  'registry_fetch_failed',
+  'registry_http_error',
+  'registry_response_invalid',
+  'registry_record_invalid',
+] as const satisfies readonly TenantEmbedPolicyDiagnosticReason[];
+
+function registryPolicyDiagnosticReason(error: unknown): TenantEmbedPolicyDiagnosticReason {
+  const reason = typeof error === 'object' && error !== null && 'diagnosticReason' in error
+    ? error.diagnosticReason
+    : null;
+  return REGISTRY_POLICY_DIAGNOSTIC_REASONS.includes(reason as typeof REGISTRY_POLICY_DIAGNOSTIC_REASONS[number])
+    ? reason as TenantEmbedPolicyDiagnosticReason
+    : 'registry_unexpected_failure';
+}
 
 /** Hash public routing identifiers before the repository ever sees them. */
 export function hashEmbedToken(embedToken: string): string {
@@ -91,20 +108,25 @@ export class RegistryTenantResolver implements ITenantResolver {
   /** Resolve the CSP framing policy from the registry token mapping, without using Referer or caller origin. */
   async resolveEmbedPolicy(embedToken: string): Promise<TenantEmbedPolicyResult> {
     const tokenResult = embedTokenSchema.safeParse(embedToken);
-    if (!tokenResult.success) return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN };
+    if (!tokenResult.success) return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN, diagnosticReason: 'token_invalid' };
     let rawRecord: TenantRegistryRecord | null;
     try {
       rawRecord = await this.repository.findByEmbedTokenHash(hashEmbedToken(tokenResult.data));
-    } catch {
-      return { success: false, code: 'REGISTRY_UNAVAILABLE', message: UNAVAILABLE };
+    } catch (error: unknown) {
+      return {
+        success: false,
+        code: 'REGISTRY_UNAVAILABLE',
+        message: UNAVAILABLE,
+        diagnosticReason: registryPolicyDiagnosticReason(error),
+      };
     }
-    if (!rawRecord) return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN };
+    if (!rawRecord) return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN, diagnosticReason: 'token_invalid' };
     const parsedRecord = registryRecordSchema.safeParse(rawRecord);
     if (!parsedRecord.success || parsedRecord.data.databaseRoute.agencyId !== parsedRecord.data.agencyId) {
-      return { success: false, code: 'REGISTRY_UNAVAILABLE', message: UNAVAILABLE };
+      return { success: false, code: 'REGISTRY_UNAVAILABLE', message: UNAVAILABLE, diagnosticReason: 'registry_record_invalid' };
     }
     if (parsedRecord.data.status !== 'active' || parsedRecord.data.verifiedDomains.length === 0) {
-      return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN };
+      return { success: false, code: 'TOKEN_INVALID', message: INVALID_TOKEN, diagnosticReason: 'token_invalid' };
     }
     return { success: true, verifiedDomains: [...parsedRecord.data.verifiedDomains] };
   }

@@ -90,7 +90,10 @@ test('hosted embed validates its token and defers parent origin to a browser han
   assert.ok(embedSource.includes('embedded />'));
   const proxySource = readFileSync('src/proxy.ts', 'utf-8');
   assert.ok(proxySource.includes('Content-Security-Policy'));
-  assert.ok(proxySource.includes('resolveEmbedPolicy'));
+  assert.ok(proxySource.includes('evaluateEmbedPolicy'));
+  const policyGateSource = readFileSync('src/lib/security/embed-policy-gate.ts', 'utf-8');
+  assert.ok(policyGateSource.includes('resolveEmbedPolicy'));
+  assert.ok(policyGateSource.includes('tenantFrameAncestorSources'));
 });
 
 test('WidgetDemo stays on demo API and preview-only presentation mode', () => {
