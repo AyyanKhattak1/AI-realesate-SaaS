@@ -107,6 +107,11 @@ export function ChatWidget({ embedToken, brandingMode = 'server', tenantOrigin, 
 
       completed = true;
       window.parent.postMessage('uqabai-widget-handshake-accepted', canonicalOrigin);
+      const reportOriginAssertion = (status: 'accepted' | 'failed') => {
+        window.parent.postMessage({ type: 'uqabai-widget-origin-assertion', status }, canonicalOrigin);
+      };
+
+      let assertion: string;
       try {
         const response = await fetch('/api/widget/origin-assertion', {
           method: 'POST',
@@ -118,13 +123,18 @@ export function ChatWidget({ embedToken, brandingMode = 'server', tenantOrigin, 
         if (!response.ok || !result || typeof result !== 'object' || !('success' in result) || result.success !== true || !('assertion' in result) || typeof result.assertion !== 'string' || result.assertion.length === 0 || result.assertion.length > 2048) {
           throw new Error('Parent origin was not verified.');
         }
-        configureTenantOrigin(canonicalOrigin, result.assertion);
-        setHostedParentOrigin(canonicalOrigin);
-        setOriginHandshake('ready');
-        await initSession();
+        assertion = result.assertion;
       } catch {
+        reportOriginAssertion('failed');
         setOriginHandshake('failed');
+        return;
       }
+
+      configureTenantOrigin(canonicalOrigin, assertion);
+      setHostedParentOrigin(canonicalOrigin);
+      setOriginHandshake('ready');
+      reportOriginAssertion('accepted');
+      await initSession();
     };
     window.addEventListener('message', onParentMessage);
     return () => {
