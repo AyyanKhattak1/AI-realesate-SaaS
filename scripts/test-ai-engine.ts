@@ -1270,6 +1270,12 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
     } as never;
     await createAIEngine(throwingProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
 
+    const unavailableProvider = {
+      providerId: 'diagnostic-test',
+      generateCompletion: async () => { throw Object.assign(new Error('private provider body'), { code: 'UNAVAILABLE', status: 503, model: 'gemini-2.5-flash' }); },
+    } as never;
+    await createAIEngine(unavailableProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+
     const toolSentinel = 'SENTINEL_TOOL_PRIVATE_CODE';
     const toolProvider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
       { id: 'diag-tool', name: TOOL_NAMES.GET_INVENTORY_FACETS, arguments: {} },
@@ -1280,8 +1286,9 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
 
     const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     assert('unknown provider code maps to PROVIDER_EXCEPTION', events.some((event) => event.safeCode === 'PROVIDER_EXCEPTION'));
+    assert('Gemini provider status and configured model are logged safely', events.some((event) => event.safeCode === 'UNAVAILABLE' && event.status === 503 && event.model === 'gemini-2.5-flash'));
     assert('unknown tool result code maps to TOOL_FAILED', events.some((event) => event.safeCode === 'TOOL_FAILED'));
-    assert('original provider and tool codes are absent from logs', !lines.join('\n').includes(providerSentinel) && !lines.join('\n').includes(toolSentinel));
+    assert('original provider and tool codes and raw provider messages are absent from logs', !lines.join('\n').includes(providerSentinel) && !lines.join('\n').includes(toolSentinel) && !lines.join('\n').includes('private provider body'));
   } finally {
     console.warn = originalWarn;
   }

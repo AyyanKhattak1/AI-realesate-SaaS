@@ -262,7 +262,11 @@ export class AIEngine {
         }
         const rawCode = providerErr && typeof providerErr === 'object' && 'code' in providerErr ? (providerErr as { code?: unknown }).code : undefined;
         const safeCode = typeof rawCode === 'string' && SAFE_PROVIDER_ERROR_CODES.has(rawCode) ? rawCode : 'PROVIDER_EXCEPTION';
-        diagnose('provider_exception', { safeCode });
+        const rawStatus = providerErr && typeof providerErr === 'object' && 'status' in providerErr ? (providerErr as { status?: unknown }).status : undefined;
+        const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
+        const rawModel = providerErr && typeof providerErr === 'object' && 'model' in providerErr ? (providerErr as { model?: unknown }).model : undefined;
+        const model = typeof rawModel === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(rawModel) ? rawModel : 'unknown';
+        diagnose('provider_exception', { safeCode, status, model });
         resolvedResponse = selectFallback('provider_exception');
         break;
       }
