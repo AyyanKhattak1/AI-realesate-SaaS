@@ -45,6 +45,10 @@ import { resolveFactualResponsePlan, safeFactualResponse, safeResponsePreserving
  * Prevents runaway tool loops in case of model or service misbehavior.
  */
 export const MAX_TOOL_CALL_ROUNDS = 5;
+const REGISTERED_TOOL_NAMES = new Set<string>(Object.values(TOOL_NAMES));
+const SAFE_PROVIDER_ERROR_CODES = new Set(['MISSING_API_KEY', 'AUTHENTICATION', 'RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'ABORTED', 'REQUEST_FAILED', 'INVALID_RESPONSE']);
+const SAFE_TOOL_RESULT_CODES = new Set(['INVALID_ARGUMENTS', 'NOT_FOUND', 'SERVICE_UNAVAILABLE', 'BOOKING_FAILED', 'LEAD_CAPTURE_FAILED', 'VALIDATION_ERROR', 'PREFERENCE_CONFLICT', 'DUPLICATE_CALL']);
+const safeToolName = (name: string) => REGISTERED_TOOL_NAMES.has(name) ? name : 'unknown_tool';
 
 // Preference updates mutate only the in-memory conversation state until the
 // atomic turn append, but still need duplicate-call protection within a batch.
@@ -76,6 +80,8 @@ function getToolCallFingerprint(toolName: string, args: unknown): string {
 // ============================================================================
 
 export interface EngineRequest {
+  /** Existing server request correlation identifier. */
+  requestId?: string;
   /**
    * Expected conversation ID authoritatively resolved on the trusted server side.
    * Validated against the conversationContext before executing any turn logic.
@@ -187,6 +193,16 @@ export class AIEngine {
       maxToolCallRounds = MAX_TOOL_CALL_ROUNDS,
       signal,
     } = request;
+    const diagnosticRequestId = request.requestId ?? 'unavailable';
+    let fallbackReason: string | undefined;
+    const diagnose = (event: string, fields: Record<string, string | number | boolean | null> = {}) => {
+      console.warn(JSON.stringify({ event: 'ai_engine_diagnostic', requestId: diagnosticRequestId, detail: event, ...fields }));
+    };
+    const selectFallback = (reason: string) => {
+      fallbackReason = reason;
+      diagnose('fallback_selected', { reason });
+      return safeResponsePreservingBooking(conversationContext);
+    };
 
     // Early cancellation check
     if (signal?.aborted) {
@@ -225,7 +241,8 @@ export class AIEngine {
 
       if (toolCallRounds >= maxToolCallRounds && toolCallRounds > 0) {
         maxRoundsReached = true;
-        resolvedResponse = safeResponsePreservingBooking(conversationContext);
+        diagnose('maximum_tool_call_rounds_reached', { toolCallRounds, maxToolCallRounds });
+        resolvedResponse = selectFallback('maximum_tool_call_rounds_reached');
         break;
       }
 
@@ -243,7 +260,10 @@ export class AIEngine {
         if (signal?.aborted) {
           throw providerErr;
         }
-        resolvedResponse = safeResponsePreservingBooking(conversationContext);
+        const rawCode = providerErr && typeof providerErr === 'object' && 'code' in providerErr ? (providerErr as { code?: unknown }).code : undefined;
+        const safeCode = typeof rawCode === 'string' && SAFE_PROVIDER_ERROR_CODES.has(rawCode) ? rawCode : 'PROVIDER_EXCEPTION';
+        diagnose('provider_exception', { safeCode });
+        resolvedResponse = selectFallback('provider_exception');
         break;
       }
 
@@ -265,7 +285,8 @@ export class AIEngine {
       // Final text response — no tool calls requested
       if (result.finishReason === 'stop' || result.finishReason === 'length') {
         // Ordinary provider text is never a visitor-facing response.
-        resolvedResponse = safeResponsePreservingBooking(conversationContext);
+        diagnose('provider_text_response_discarded', { finishReason: result.finishReason, textPresent: Boolean(result.message.content?.trim()) });
+        resolvedResponse = selectFallback(result.finishReason === 'stop' ? 'stop_response' : 'length_response');
         break;
       }
 
@@ -274,23 +295,26 @@ export class AIEngine {
         const toolCalls = result.message.toolCalls ?? [];
 
         if (toolCalls.length === 0) {
-          resolvedResponse = safeResponsePreservingBooking(conversationContext);
+          diagnose('empty_tool_call_batch');
+          resolvedResponse = selectFallback('empty_tool_call_batch');
           break;
         }
 
         // The final response tool is a server boundary, not an executor action.
         const finalizeCalls = toolCalls.filter((call) => call.name === TOOL_NAMES.FINALIZE_RESPONSE);
         if (finalizeCalls.length > 0) {
+          diagnose('finalize_response_requested', { toolCount: toolCalls.length, finalizeCount: finalizeCalls.length });
           conversationContext.addAssistantMessage('', toolCalls);
           toolCallRounds++;
           if (finalizeCalls.length !== 1 || toolCalls.length !== 1 || (result.message.content ?? '').trim() !== '') {
             for (const call of toolCalls) conversationContext.addToolResult(call.id, call.name, {
               success: false, error: 'A response plan must be the only structured call and cannot include text.', code: 'INVALID_ARGUMENTS',
             });
-            resolvedResponse = safeResponsePreservingBooking(conversationContext);
+            resolvedResponse = selectFallback('invalid_finalize_response_batch');
           } else {
             const call = finalizeCalls[0];
             const validation = toolRegistry.validateToolInput(call.name, call.arguments);
+            diagnose('finalize_response_validation', { inputValid: validation.success });
             const resolved = validation.success
               ? resolveFactualResponsePlan({
                   rawPlan: validation.data,
@@ -301,15 +325,17 @@ export class AIEngine {
                 })
               : null;
             if (resolved) {
+              diagnose('response_plan_validation', { succeeded: true });
               resolvedResponse = resolved;
               conversationContext.addToolResult(call.id, call.name, {
                 success: true, source: 'structured_response', data: resolved.structuredResponse,
               });
             } else {
+              diagnose('response_plan_validation', { succeeded: false });
               conversationContext.addToolResult(call.id, call.name, {
                 success: false, error: 'The structured response plan was invalid or referenced unavailable evidence.', code: 'VALIDATION_ERROR',
               });
-              resolvedResponse = safeResponsePreservingBooking(conversationContext);
+              resolvedResponse = selectFallback(validation.success ? 'response_plan_rejected' : 'invalid_finalize_response_input');
             }
           }
           break;
@@ -336,12 +362,14 @@ export class AIEngine {
 
           let toolResult: ToolResult;
           if (!validation.success) {
+            diagnose('tool_input_validation', { toolName: safeToolName(toolName), inputValid: false });
             toolResult = {
               success: false,
               error: validation.error,
               code: 'INVALID_ARGUMENTS',
             };
           } else if (MUTATION_TOOLS.has(toolName) || CONVERSATION_STATE_TOOLS.has(toolName)) {
+            diagnose('tool_input_validation', { toolName: safeToolName(toolName), inputValid: true });
             // Deduplicate external mutations and conversation-state updates.
             const fingerprint = getToolCallFingerprint(toolName, validation.data);
             const priorResult = executedBatchMutations.get(fingerprint);
@@ -368,6 +396,7 @@ export class AIEngine {
               if (toolResult.success && MUTATION_TOOLS.has(toolName)) request.onMutationSucceeded?.();
             }
           } else {
+            diagnose('tool_input_validation', { toolName: safeToolName(toolName), inputValid: true });
             // Read-only tools (search and property reads) execute normally
             toolResult = await this.executor.execute(toolName, validation.data, context, signal, {
               sessionId: sessionId ?? conversationId,
@@ -378,6 +407,9 @@ export class AIEngine {
               idempotencyKey: request.idempotencyKey,
             });
           }
+
+          const safeToolCode = toolResult.success ? null : SAFE_TOOL_RESULT_CODES.has(toolResult.code) ? toolResult.code : 'TOOL_FAILED';
+          diagnose('tool_execution_result', { toolName: safeToolName(toolName), succeeded: toolResult.success, safeCode: safeToolCode });
 
           // 3. Record activity
           toolActivity.push({
@@ -403,16 +435,23 @@ export class AIEngine {
 
       // Provider error or unexpected finish reason
       if (result.finishReason === 'error') {
-        resolvedResponse = safeResponsePreservingBooking(conversationContext);
+        diagnose('provider_finish_reason', { finishReason: 'error' });
+        resolvedResponse = selectFallback('provider_error_finish_reason');
         break;
       }
 
       // Unexpected finish reason — break safely with non-empty content
-      resolvedResponse = safeResponsePreservingBooking(conversationContext);
+      const rawFinishReason: unknown = (result as { finishReason: unknown }).finishReason;
+      const safeFinishReason = typeof rawFinishReason === 'string' && /^[a-z_]{1,24}$/.test(rawFinishReason)
+        ? rawFinishReason
+        : 'unknown';
+      diagnose('provider_unexpected_finish_reason', { finishReason: safeFinishReason });
+      resolvedResponse = selectFallback('unexpected_finish_reason');
       break;
     }
 
     const finalResponse = resolvedResponse ?? safeFactualResponse();
+    if (!fallbackReason && !resolvedResponse) diagnose('fallback_selected', { reason: 'safe_factual_response_default' });
     conversationContext.addAssistantMessage(finalResponse.message, undefined, {
       structuredResponse: finalResponse.structuredResponse,
     });

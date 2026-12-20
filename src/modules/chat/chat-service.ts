@@ -258,6 +258,7 @@ export class ChatService implements IChatService {
           }
 
           const engineRequest: EngineRequest = {
+            requestId,
             conversationId,
             idempotencyKey,
           sessionId: request.sessionId,

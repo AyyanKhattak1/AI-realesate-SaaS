@@ -1233,6 +1233,90 @@ await assertAsync('Invalid response plan references fail closed at the visitor b
   provider.assertAllConsumed();
 });
 
+await assertAsync('AI diagnostics sanitize malformed finalize batches and unknown tool names', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  try {
+    const provider = new MockAIProvider().enqueue({ content: 'private sentinel', finishReason: 'tool_calls', toolCalls: [
+      { id: 'd1', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} },
+      { id: 'd2', name: 'sentinel_unknown_tool', arguments: {} },
+    ] });
+    const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+    await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: context, requestId: 'diag-test-id' }, mockContextA);
+    const unknownToolProvider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
+      { id: 'd3', name: 'sentinel_unknown_tool', arguments: {} },
+    ] });
+    await createAIEngine(unknownToolProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1), requestId: 'diag-test-id' }, mockContextA);
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert('malformed finalize batch selects its diagnostic fallback', events.some((event) => event.reason === 'invalid_finalize_response_batch'));
+    assert('request correlation is preserved', events.every((event) => event.requestId === 'diag-test-id'));
+    assert('unknown tool names are logged as unknown_tool', events.some((event) => event.toolName === 'unknown_tool'));
+    assert('unknown tool name and request text are absent from logs', !lines.join('\n').includes('sentinel_unknown_tool') && !lines.join('\n').includes('private sentinel'));
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+await assertAsync('AI diagnostics replace unknown provider and tool result codes', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  try {
+    const providerSentinel = 'SENTINEL_PROVIDER_PRIVATE_CODE';
+    const throwingProvider = {
+      providerId: 'diagnostic-test',
+      generateCompletion: async () => { throw Object.assign(new Error('private provider failure'), { code: providerSentinel }); },
+    } as never;
+    await createAIEngine(throwingProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+
+    const toolSentinel = 'SENTINEL_TOOL_PRIVATE_CODE';
+    const toolProvider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
+      { id: 'diag-tool', name: TOOL_NAMES.GET_INVENTORY_FACETS, arguments: {} },
+    ] });
+    const engine = createAIEngine(toolProvider, makeServices());
+    (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor.execute = async () => ({ success: false, error: 'private tool failure', code: toolSentinel });
+    await engine.processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert('unknown provider code maps to PROVIDER_EXCEPTION', events.some((event) => event.safeCode === 'PROVIDER_EXCEPTION'));
+    assert('unknown tool result code maps to TOOL_FAILED', events.some((event) => event.safeCode === 'TOOL_FAILED'));
+    assert('original provider and tool codes are absent from logs', !lines.join('\n').includes(providerSentinel) && !lines.join('\n').includes(toolSentinel));
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+await assertAsync('AI diagnostics redact unsafe unexpected finish reasons', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  const unsafeReasons = ['SENTINEL_UPPERCASE', 'SENTINEL WITH SPACES', `SENTINEL_${'X'.repeat(80)}`];
+  try {
+    for (const finishReason of unsafeReasons) {
+      const provider = {
+        providerId: 'diagnostic-test',
+        generateCompletion: async () => ({ message: { role: 'assistant', content: '' }, finishReason }),
+      } as never;
+      await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    }
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const unexpectedEvents = events.filter(
+      (event) => event.detail === 'provider_unexpected_finish_reason'
+    );
+
+    assert('all three unexpected finish reasons generated diagnostics', unexpectedEvents.length === 3);
+
+    assert(
+      'uppercase, spaced, and overlong finish reasons log as unknown',
+      unexpectedEvents.every((event) => event.finishReason === 'unknown')
+    );
+    assert('original unsafe finish reasons are absent from logs', unsafeReasons.every((reason) => !lines.join('\n').includes(reason)));
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 await assertAsync('Demo response plan cannot promise unavailable viewing lookup', async () => {
   const provider = new MockAIProvider();
   provider.enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'tc-m6-demo-slots', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {
