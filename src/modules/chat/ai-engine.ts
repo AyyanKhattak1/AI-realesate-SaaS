@@ -266,7 +266,19 @@ export class AIEngine {
         const status = typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : null;
         const rawModel = providerErr && typeof providerErr === 'object' && 'model' in providerErr ? (providerErr as { model?: unknown }).model : undefined;
         const model = typeof rawModel === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(rawModel) ? rawModel : 'unknown';
-        diagnose('provider_exception', { safeCode, status, model });
+        const providerDiagnostics = providerErr && typeof providerErr === 'object' && 'diagnostics' in providerErr ? (providerErr as { diagnostics?: Record<string, unknown> }).diagnostics : undefined;
+        const safeGoogleCode = typeof providerDiagnostics?.googleCode === 'number' && Number.isInteger(providerDiagnostics.googleCode) ? providerDiagnostics.googleCode : null;
+        const allowedGoogleStatuses = ['INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED', 'INTERNAL', 'UNAVAILABLE', 'UNKNOWN'];
+        const googleStatus = typeof providerDiagnostics?.googleStatus === 'string' && allowedGoogleStatuses.includes(providerDiagnostics.googleStatus) ? providerDiagnostics.googleStatus : 'UNKNOWN';
+        const errorCategories = ['invalid_argument', 'permission_denied', 'resource_exhausted', 'serialization', 'unknown'];
+        const errorCategory = typeof providerDiagnostics?.errorCategory === 'string' && errorCategories.includes(providerDiagnostics.errorCategory) ? providerDiagnostics.errorCategory : 'unknown';
+        const safeCount = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1000 ? value : null;
+        diagnose('provider_exception', {
+          safeCode, status, model, googleCode: safeGoogleCode, googleStatus, errorCategory,
+          conversationMessageCount: safeCount(providerDiagnostics?.conversationMessageCount),
+          functionCallCount: safeCount(providerDiagnostics?.functionCallCount),
+          functionResultCount: safeCount(providerDiagnostics?.functionResultCount),
+        });
         resolvedResponse = selectFallback('provider_exception');
         break;
       }

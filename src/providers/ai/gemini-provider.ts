@@ -66,7 +66,12 @@ export class GeminiProviderError extends Error {
 }
 
 export interface GeminiHttpDiagnostic {
-  googleCode?: number | string;
+  googleCode?: number;
+  googleStatus?: 'INVALID_ARGUMENT' | 'FAILED_PRECONDITION' | 'PERMISSION_DENIED' | 'RESOURCE_EXHAUSTED' | 'UNAUTHENTICATED' | 'INTERNAL' | 'UNAVAILABLE' | 'UNKNOWN';
+  errorCategory?: 'invalid_argument' | 'permission_denied' | 'resource_exhausted' | 'serialization' | 'unknown';
+  conversationMessageCount?: number;
+  functionCallCount?: number;
+  functionResultCount?: number;
   validationMessage?: string;
 }
 
@@ -104,20 +109,25 @@ function sanitizeValidationMessage(value: unknown, visitorMessages: readonly str
   return safe ? safe.slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH) : undefined;
 }
 
-function extractHttp400Diagnostic(error: unknown, sensitiveRequestText: readonly string[]): GeminiHttpDiagnostic | undefined {
+function extractHttp400Diagnostic(error: unknown, sensitiveRequestText: readonly string[], metadata: Pick<GeminiHttpDiagnostic, 'conversationMessageCount' | 'functionCallCount' | 'functionResultCount'>): GeminiHttpDiagnostic | undefined {
   try {
     if (!(error instanceof Error) || !('status' in error) || (error as Error & { status?: unknown }).status !== 400) return undefined;
     const parsed: unknown = JSON.parse(error.message);
     if (!parsed || typeof parsed !== 'object' || !('error' in parsed)) return undefined;
     const googleError = (parsed as { error?: unknown }).error;
-    if (!googleError || typeof googleError !== 'object') return undefined;
-    const value = googleError as { code?: unknown; message?: unknown };
-    const googleCode = typeof value.code === 'number' && Number.isInteger(value.code)
-      ? value.code
-      : typeof value.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value.code) ? value.code : undefined;
+    if (!googleError || typeof googleError !== 'object' || Array.isArray(googleError)) return undefined;
+    const value = googleError as { code?: unknown; status?: unknown; message?: unknown };
+    const googleCode = typeof value.code === 'number' && Number.isInteger(value.code) ? value.code : undefined;
+    const allowedStatuses = new Set(['INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED', 'INTERNAL', 'UNAVAILABLE']);
+    const googleStatus = typeof value.status === 'string' && allowedStatuses.has(value.status) ? value.status as GeminiHttpDiagnostic['googleStatus'] : 'UNKNOWN';
+    const rawMessage = typeof value.message === 'string' ? value.message.toLowerCase() : '';
+    const errorCategory: NonNullable<GeminiHttpDiagnostic['errorCategory']> =
+      googleStatus === 'PERMISSION_DENIED' || googleStatus === 'UNAUTHENTICATED' ? 'permission_denied' :
+      googleStatus === 'RESOURCE_EXHAUSTED' ? 'resource_exhausted' :
+      /function|tool|content|parts|candidate|serialization/.test(rawMessage) ? 'serialization' :
+      /invalid argument|invalid value|unsupported|malformed|required field/.test(rawMessage) ? 'invalid_argument' : 'unknown';
     const validationMessage = sanitizeValidationMessage(value.message, sensitiveRequestText);
-    if (googleCode === undefined && validationMessage === undefined) return undefined;
-    return { ...(googleCode !== undefined ? { googleCode } : {}), ...(validationMessage ? { validationMessage } : {}) };
+    return { ...metadata, ...(googleCode !== undefined ? { googleCode } : {}), googleStatus, errorCategory, ...(validationMessage ? { validationMessage } : {}) };
   } catch {
     return undefined;
   }
@@ -480,7 +490,11 @@ export class GeminiProvider implements IAIProvider {
         ...messages.map((message) => message.content),
         ...messages.flatMap((message) => message.toolCalls?.map((call) => JSON.stringify(call.arguments)) ?? []),
       ];
-      const diagnostics = status === 400 ? extractHttp400Diagnostic(error, sensitiveRequestText) : undefined;
+      const diagnostics = status === 400 ? extractHttp400Diagnostic(error, sensitiveRequestText, {
+        conversationMessageCount: messages.length,
+        functionCallCount: messages.reduce((count, message) => count + (message.toolCalls?.length ?? 0), 0),
+        functionResultCount: messages.filter((message) => message.role === 'tool').length,
+      }) : undefined;
       throw new GeminiProviderError(
         providerErrorForStatus(status, { model }).code,
         status,

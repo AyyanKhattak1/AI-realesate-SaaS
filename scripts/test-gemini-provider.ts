@@ -372,6 +372,8 @@ await test('HTTP 400 retains sanitized unsupported-schema diagnostics', async ()
     assert.equal(error.status, 400);
     assert.equal(error.model, 'gemini-2.5-flash');
     assert.equal(error.diagnostics?.googleCode, 400);
+    assert.equal(error.diagnostics?.googleStatus, 'UNKNOWN');
+    assert.equal(error.diagnostics?.errorCategory, 'serialization');
     assert.match(error.diagnostics?.validationMessage ?? '', /oneOf/);
     assert.equal((error.diagnostics?.validationMessage?.length ?? 0) <= 240, true);
     assert.equal(error.message, 'Google Gemini could not process the request.');
@@ -388,9 +390,50 @@ await test('HTTP 400 retains generic validation diagnostics', async () => {
   } catch (error) {
     assert(error instanceof GeminiProviderError);
     assert.deepEqual(error.diagnostics, {
+      conversationMessageCount: 1,
+      functionCallCount: 0,
+      functionResultCount: 0,
       googleCode: 400,
+      googleStatus: 'UNKNOWN',
+      errorCategory: 'invalid_argument',
       validationMessage: 'Invalid argument: generationConfig.temperature must be between 0 and 2.',
     });
+  }
+});
+
+await test('HTTP 400 exposes allowlisted structured status, category, and exact input counts', async () => {
+  const sentinel = 'PRIVATE_FUNCTION_ARGUMENT_SENTINEL';
+  const provider = providerFor([
+    mockFetchResponse({ error: { code: 400, status: 'INVALID_ARGUMENT', message: `Invalid argument in function response ${sentinel}` } }, 400),
+  ]);
+  try {
+    await provider.generateCompletion([
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call-1', name: 'search_properties', arguments: { query: sentinel } }] },
+      { role: 'tool', content: JSON.stringify({ privateResult: sentinel }), name: 'search_properties', toolCallId: 'call-1' },
+      { role: 'user', content: 'Find a home.' },
+    ]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    assert.equal(error.diagnostics?.googleCode, 400);
+    assert.equal(error.diagnostics?.googleStatus, 'INVALID_ARGUMENT');
+    assert.equal(error.diagnostics?.errorCategory, 'serialization');
+    assert.equal(error.diagnostics?.conversationMessageCount, 3);
+    assert.equal(error.diagnostics?.functionCallCount, 1);
+    assert.equal(error.diagnostics?.functionResultCount, 1);
+    assert.equal(JSON.stringify(error.diagnostics).includes(sentinel), false);
+  }
+});
+
+await test('HTTP 400 unrecognized structured error message maps to unknown category', async () => {
+  const provider = providerFor([mockFetchResponse({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'zorbax-flinder-unknown' } }, 400)]);
+  try {
+    await provider.generateCompletion([{ role: 'user', content: 'private visitor sentinel' }]);
+    assert.fail('Expected error to be thrown');
+  } catch (error) {
+    assert(error instanceof GeminiProviderError);
+    assert.equal(error.diagnostics?.errorCategory, 'unknown');
+    assert.equal(JSON.stringify(error.diagnostics).includes('private visitor sentinel'), false);
   }
 });
 
