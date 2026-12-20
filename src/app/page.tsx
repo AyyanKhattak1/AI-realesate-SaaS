@@ -2,6 +2,8 @@ import { selectLiveDemoMode } from './demo-mode.ts';
 import { extractPublicAgencySettings } from '../lib/validation/session.ts';
 import { getDemoRuntime } from '../modules/demo/demo-runtime.ts';
 
+export const instant = false;
+
 export default async function Home() {
   const isProduction = process.env.NODE_ENV === 'production' || process.env.NODE_ENV !== 'development';
   const demoModeEnabled = process.env.DEMO_MODE_ENABLED === 'true';
