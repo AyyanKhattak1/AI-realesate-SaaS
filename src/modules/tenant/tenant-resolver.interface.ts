@@ -65,7 +65,7 @@ export type { ITenantResolver, ResolveTenantOptions, TenantResolutionResult, Ten
 export class DeferredTenantResolver implements ITenantResolver {
   async resolveEmbedPolicy(embedToken: string): Promise<TenantEmbedPolicyResult> {
     void embedToken;
-    return { success: false, code: 'REGISTRY_UNAVAILABLE', message: 'Central Tenant Registry is unavailable.' };
+    return { success: false, code: 'REGISTRY_UNAVAILABLE', message: 'Central Tenant Registry is unavailable.', diagnosticReason: 'registry_unexpected_failure' };
   }
 
   async resolveTenant(options: ResolveTenantOptions): Promise<TenantResolutionResult> {

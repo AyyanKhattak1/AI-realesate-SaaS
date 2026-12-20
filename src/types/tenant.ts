@@ -215,10 +215,20 @@ export interface TenantResolutionFailure {
 
 export type TenantResolutionResult = TenantResolutionSuccess | TenantResolutionFailure;
 
+export type TenantEmbedPolicyDiagnosticReason =
+  | 'registry_configuration_unavailable'
+  | 'registry_fetch_failed'
+  | 'registry_http_error'
+  | 'registry_response_invalid'
+  | 'registry_record_invalid'
+  | 'registry_unexpected_failure'
+  | 'token_invalid'
+  | 'frame_ancestor_policy_invalid';
+
 /** Registry-owned framing policy for the public hosted embed route. */
 export type TenantEmbedPolicyResult =
   | { success: true; verifiedDomains: string[] }
-  | { success: false; code: 'TOKEN_INVALID' | 'REGISTRY_UNAVAILABLE'; message: string };
+  | { success: false; code: 'TOKEN_INVALID' | 'REGISTRY_UNAVAILABLE'; message: string; diagnosticReason: TenantEmbedPolicyDiagnosticReason };
 
 export interface ITenantResolver {
   /**
