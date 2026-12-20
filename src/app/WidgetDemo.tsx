@@ -5,15 +5,28 @@ import Image from 'next/image';
 import { ChatWidget } from '../components/widget/ChatWidget.tsx';
 import { createDemoFetch } from './demo-api.ts';
 import { DEMO_BRAND_THEMES, getDemoBrandTheme } from '../config/demo-themes.ts';
+import type { PublicAgencySettings } from '../lib/validation/session.ts';
 
 export function WidgetDemo({
   live = false,
+  agencySettings,
 }: {
   live?: boolean;
+  agencySettings?: PublicAgencySettings;
 }) {
   const [demoFetch] = useState(() => live ? undefined : createDemoFetch());
   const [themeId, setThemeId] = useState('northline');
-  const theme = getDemoBrandTheme(themeId);
+  const baseTheme = getDemoBrandTheme(themeId);
+  const theme = live && agencySettings ? {
+    ...baseTheme,
+    name: agencySettings.agency_name,
+    assistantName: agencySettings.assistant_name,
+    primaryColor: agencySettings.brand_color ?? baseTheme.primaryColor,
+    accentColor: agencySettings.brand_color ?? baseTheme.accentColor,
+    welcomeMessage: `${agencySettings.assistant_name} is here to help. What are you looking for?`,
+    tagline: `${agencySettings.agency_name} property collection`,
+    location: agencySettings.timezone,
+  } : baseTheme;
   const themeStyle = {
     '--demo-ink': theme.inkColor,
     '--demo-muted': theme.mutedColor,
@@ -31,7 +44,7 @@ export function WidgetDemo({
         <span className="demo-nav-note">{theme.tagline}</span>
         <a className="demo-nav-contact" href="#assistant">Talk with {theme.assistantName}<span aria-hidden="true">↗</span></a>
       </nav>
-      <section className="demo-theme-switcher" aria-label="Agency branding preview">
+      {!live && <section className="demo-theme-switcher" aria-label="Agency branding preview">
         <div><span className="demo-switcher-eyebrow">BRAND PREVIEW</span><p>See the website and assistant with a different agency identity.</p></div>
         <div className="demo-theme-options" role="group" aria-label="Choose a fictional agency theme">
           {DEMO_BRAND_THEMES.map((option) => <button key={option.id} type="button" className={option.id === theme.id ? 'is-selected' : ''} aria-pressed={option.id === theme.id} onClick={() => setThemeId(option.id)}>
@@ -39,7 +52,7 @@ export function WidgetDemo({
             <span><strong>{option.name}</strong><small>{option.category}</small></span>
           </button>)}
         </div>
-      </section>
+      </section>}
       <section className="demo-hero" id="top">
         <div className="demo-hero-copy">
           <p className="demo-kicker"><span /> {theme.category.toUpperCase()}</p>

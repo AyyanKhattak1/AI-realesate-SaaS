@@ -133,7 +133,7 @@ try {
   assert.equal(runtime.tenantResolver !== undefined, true);
   assert.equal(runtime.conversationStore, conversationStore);
   assert.equal(runtime.chatService !== undefined, true);
-  assert.equal(DEMO_AGENCY_ID, 'b209970e-76fc-4cd1-88f0-a053e6b06a2a');
+  assert.equal(DEMO_AGENCY_ID, '512c232b-82c6-4717-bb10-151ce552f3ee');
   const defaultStoreRuntime = createDemoRuntime({
     databaseConfig, appUrl: 'https://demo.uqabai.example', signingConfig,
     provider: new MockAIProvider(), getAgencySettings: async () => agencySettings, fetcher, now: () => fixedNow,

@@ -10,7 +10,7 @@ import type { LeadQualificationRequest } from '../../types/leads.ts';
 import type { LeadCaptureRequest, LeadCaptureResponse } from '../../types/api.ts';
 import type { ILeadService } from '../../types/services.ts';
 import type { TenantContext } from '../../types/tenant.ts';
-import { DEMO_AGENCY_ID } from './demo-agency-identity.ts';
+import { DEMO_AGENCY_EMBED_TOKEN, DEMO_AGENCY_ID } from './demo-agency-identity.ts';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DATABASE_ERROR = 'The agency could not confirm this follow-up request.';
@@ -97,7 +97,7 @@ export class SupabaseLeadService implements ILeadService {
     fixedAgency(context);
     const sessionId = request.sessionId;
     const conversationId = request.conversationId;
-    if (request.embedToken !== DEMO_AGENCY_ID || !sessionId || !UUID_V4.test(sessionId) ||
+    if (request.embedToken !== DEMO_AGENCY_EMBED_TOKEN || !sessionId || !UUID_V4.test(sessionId) ||
         !conversationId || !z.string().uuid().safeParse(conversationId).success || !UUID_V4.test(request.idempotencyKey) ||
         typeof request.phone !== 'string' || request.phone.trim().length < 5 || request.phone.trim().length > 32 ||
         request.contactConsent?.action !== 'granted' || request.contactConsent.purpose !== CONTACT_CONSENT_PURPOSE ||

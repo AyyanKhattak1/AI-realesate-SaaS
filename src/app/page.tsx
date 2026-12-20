@@ -1,4 +1,6 @@
 import { selectLiveDemoMode } from './demo-mode.ts';
+import { extractPublicAgencySettings } from '../lib/validation/session.ts';
+import { getDemoRuntime } from '../modules/demo/demo-runtime.ts';
 
 export default async function Home() {
   const isProduction = process.env.NODE_ENV === 'production' || process.env.NODE_ENV !== 'development';
@@ -30,5 +32,8 @@ export default async function Home() {
   }
 
   const { WidgetDemo } = await import('./WidgetDemo.tsx');
-  return <WidgetDemo live={liveDemoEnabled} />;
+  const agencySettings = liveDemoEnabled
+    ? extractPublicAgencySettings(await getDemoRuntime().getAgencySettings())
+    : undefined;
+  return <WidgetDemo live={liveDemoEnabled} agencySettings={agencySettings} />;
 }

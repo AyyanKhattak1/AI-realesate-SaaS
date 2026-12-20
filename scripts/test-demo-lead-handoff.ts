@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { DemoAgencyDatabaseConfig } from '../src/lib/env.ts';
 import { CONTACT_CONSENT_NOTICE_VERSION, CONTACT_CONSENT_PURPOSE } from '../src/lib/consent.ts';
 import { SupabaseLeadService } from '../src/modules/demo/supabase-lead-service.ts';
-import { DEMO_AGENCY_ID } from '../src/modules/demo/demo-agency-identity.ts';
+import { DEMO_AGENCY_EMBED_TOKEN, DEMO_AGENCY_ID } from '../src/modules/demo/demo-agency-identity.ts';
 import { ConversationContext } from '../src/modules/chat/conversation-context.ts';
 import { ToolExecutor } from '../src/modules/chat/tool-executor.ts';
 import { TOOL_NAMES } from '../src/modules/chat/tool-registry.ts';
@@ -58,9 +58,9 @@ const fetcher: typeof fetch = async (input, init) => {
   return Response.json({ message: 'not found' }, { status: 404 });
 };
 
-const service = new SupabaseLeadService(config, fetcher);
+const service = new SupabaseLeadService(config, fetcher, { enqueueEvent: async () => ({ success: true }) });
 const request = {
-  embedToken: DEMO_AGENCY_ID,
+  embedToken: DEMO_AGENCY_EMBED_TOKEN,
   sessionId,
   conversationId,
   idempotencyKey,
@@ -134,7 +134,7 @@ const failedHandoffService = new SupabaseLeadService(config, async (input, init)
   }
   if (init?.method === 'PATCH') return Response.json({ code: 'XX000' }, { status: 500 });
   return Response.json([leadRow]);
-});
+}, { enqueueEvent: async () => ({ success: true }) });
 await assert.rejects(() => failedHandoffService.captureLead(context, request), /could not confirm/);
 check('failed handoff persistence never reports capture success', () => assert.ok(true));
 
