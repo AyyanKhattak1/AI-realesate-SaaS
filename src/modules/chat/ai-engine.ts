@@ -195,7 +195,7 @@ export class AIEngine {
     } = request;
     const diagnosticRequestId = request.requestId ?? 'unavailable';
     let fallbackReason: string | undefined;
-    const diagnose = (event: string, fields: Record<string, string | number | boolean | null> = {}) => {
+    const diagnose = (event: string, fields: Record<string, string | number | boolean | string[] | null> = {}) => {
       console.warn(JSON.stringify({ event: 'ai_engine_diagnostic', requestId: diagnosticRequestId, detail: event, ...fields }));
     };
     const selectFallback = (reason: string) => {
@@ -307,7 +307,11 @@ export class AIEngine {
         // The final response tool is a server boundary, not an executor action.
         const finalizeCalls = toolCalls.filter((call) => call.name === TOOL_NAMES.FINALIZE_RESPONSE);
         if (finalizeCalls.length > 0) {
-          diagnose('finalize_response_requested', { toolCount: toolCalls.length, finalizeCount: finalizeCalls.length });
+          diagnose('finalize_response_requested', {
+            toolCount: toolCalls.length,
+            finalizeCount: finalizeCalls.length,
+            toolNames: toolCalls.map((call) => safeToolName(call.name)),
+          });
           conversationContext.addAssistantMessage('', toolCalls);
           toolCallRounds++;
           if (finalizeCalls.length !== 1 || toolCalls.length !== 1 || (result.message.content ?? '').trim() !== '') {

@@ -1238,9 +1238,10 @@ await assertAsync('AI diagnostics sanitize malformed finalize batches and unknow
   const lines: string[] = [];
   console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
   try {
-    const provider = new MockAIProvider().enqueue({ content: 'private sentinel', finishReason: 'tool_calls', toolCalls: [
-      { id: 'd1', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} },
-      { id: 'd2', name: 'sentinel_unknown_tool', arguments: {} },
+    const provider = new MockAIProvider().enqueue({ content: 'private visitor sentinel', finishReason: 'tool_calls', toolCalls: [
+      { id: 'd1', name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: { city: 'private argument sentinel' } },
+      { id: 'd2', name: 'sentinel_unknown_tool', arguments: { secret: 'private argument sentinel' } },
+      { id: 'd3', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { speechAct: 'sentinel argument' } },
     ] });
     const context = new ConversationContext(AGENCY_A_ID, CONV_1);
     await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: context, requestId: 'diag-test-id' }, mockContextA);
@@ -1249,10 +1250,12 @@ await assertAsync('AI diagnostics sanitize malformed finalize batches and unknow
     ] });
     await createAIEngine(unknownToolProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1), requestId: 'diag-test-id' }, mockContextA);
     const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const finalizeEvent = events.find((event) => event.detail === 'finalize_response_requested');
     assert('malformed finalize batch selects its diagnostic fallback', events.some((event) => event.reason === 'invalid_finalize_response_batch'));
     assert('request correlation is preserved', events.every((event) => event.requestId === 'diag-test-id'));
     assert('unknown tool names are logged as unknown_tool', events.some((event) => event.toolName === 'unknown_tool'));
-    assert('unknown tool name and request text are absent from logs', !lines.join('\n').includes('sentinel_unknown_tool') && !lines.join('\n').includes('private sentinel'));
+    assert('three-call finalize batch logs registered tool names in order', finalizeEvent?.toolCount === 3 && JSON.stringify(finalizeEvent.toolNames) === JSON.stringify([TOOL_NAMES.SEARCH_PROPERTIES, 'unknown_tool', TOOL_NAMES.FINALIZE_RESPONSE]));
+    assert('unknown tool name, arguments, and visitor content are absent from logs', !lines.join('\n').includes('sentinel_unknown_tool') && !lines.join('\n').includes('private argument sentinel') && !lines.join('\n').includes('private visitor sentinel') && !lines.join('\n').includes('sentinel argument'));
   } finally {
     console.warn = originalWarn;
   }
