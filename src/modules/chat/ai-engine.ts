@@ -296,7 +296,7 @@ export class AIEngine {
 
       // Tool calls requested
       if (result.finishReason === 'tool_calls') {
-        const toolCalls = result.message.toolCalls ?? [];
+        let toolCalls = result.message.toolCalls ?? [];
 
         if (toolCalls.length === 0) {
           diagnose('empty_tool_call_batch');
@@ -312,14 +312,17 @@ export class AIEngine {
             finalizeCount: finalizeCalls.length,
             toolNames: toolCalls.map((call) => safeToolName(call.name)),
           });
-          conversationContext.addAssistantMessage('', toolCalls);
-          toolCallRounds++;
-          if (finalizeCalls.length !== 1 || toolCalls.length !== 1 || (result.message.content ?? '').trim() !== '') {
+          const terminalFinalize = finalizeCalls.length === 1 && toolCalls[toolCalls.length - 1] === finalizeCalls[0];
+          if (finalizeCalls.length !== 1 || !terminalFinalize || (result.message.content ?? '').trim() !== '') {
+            conversationContext.addAssistantMessage('', toolCalls);
+            toolCallRounds++;
             for (const call of toolCalls) conversationContext.addToolResult(call.id, call.name, {
               success: false, error: 'A response plan must be the only structured call and cannot include text.', code: 'INVALID_ARGUMENTS',
             });
             resolvedResponse = selectFallback('invalid_finalize_response_batch');
-          } else {
+          } else if (toolCalls.length === 1) {
+            conversationContext.addAssistantMessage('', toolCalls);
+            toolCallRounds++;
             const call = finalizeCalls[0];
             const validation = toolRegistry.validateToolInput(call.name, call.arguments);
             diagnose('finalize_response_validation', { inputValid: validation.success });
@@ -345,8 +348,23 @@ export class AIEngine {
               });
               resolvedResponse = selectFallback(validation.success ? 'response_plan_rejected' : 'invalid_finalize_response_input');
             }
+          } else {
+            const serviceCalls = toolCalls.slice(0, -1);
+            const allServiceCallsValid = serviceCalls.every((call) => toolRegistry.validateToolInput(call.name, call.arguments).success);
+            if (!allServiceCallsValid) {
+              conversationContext.addAssistantMessage('', toolCalls);
+              toolCallRounds++;
+              for (const call of toolCalls) conversationContext.addToolResult(call.id, call.name, {
+                success: false, error: 'The service-tool batch was invalid and was not executed.', code: 'INVALID_ARGUMENTS',
+              });
+              resolvedResponse = selectFallback('invalid_finalize_response_batch');
+            } else {
+              // Execute only the validated service calls in this turn. Gemini
+              // receives their results and can issue finalize_response alone.
+              toolCalls = serviceCalls;
+            }
           }
-          break;
+          if (resolvedResponse) break;
         }
 
         // Never persist provider prose accompanying ordinary tool calls.

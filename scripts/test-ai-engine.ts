@@ -1327,6 +1327,51 @@ await assertAsync('AI diagnostics redact unsafe unexpected finish reasons', asyn
   }
 });
 
+await assertAsync('Mixed service calls execute before standalone finalization', async () => {
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
+      { id: 'mixed-pref', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: { set: { city: 'London' }, evidenceQuote: 'London' } },
+      { id: 'mixed-qualify', name: TOOL_NAMES.QUALIFY_LEAD, arguments: { budgetMin: 100000, currency: 'GBP' } },
+      { id: 'mixed-finalize', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'clarify', clarification: 'property_choice' } },
+    ] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
+      { id: 'standalone-finalize', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'clarify', clarification: 'property_choice' } },
+    ] });
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const engine = createAIEngine(provider, { ...makeServices(), qualificationMode: 'conversation_history' });
+  const executor = (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor;
+  const originalExecute = executor.execute.bind(executor);
+  const executedNames: string[] = [];
+  executor.execute = async (...args: unknown[]) => {
+    executedNames.push(String(args[0]));
+    return originalExecute(...args);
+  };
+  const response = await engine.processRequest({ conversationId: CONV_1, userMessage: 'I want to purchase a property in London with budget £100,000.', agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+  assert('both preceding service tools execute exactly once', JSON.stringify(executedNames) === JSON.stringify([TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, TOOL_NAMES.QUALIFY_LEAD]));
+  const followupMessages = provider.calls[1]?.messages ?? [];
+  assert('service tool results return to provider before standalone finalization', followupMessages.filter((message) => message.role === 'tool').map((message) => message.name).join(',') === `${TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES},${TOOL_NAMES.QUALIFY_LEAD}`);
+  assert('subsequent standalone finalize_response succeeds', response.structuredResponse.blocks.length === 0 && response.message.includes('Which of the listed properties'));
+  provider.assertAllConsumed();
+});
+
+await assertAsync('Mixed finalize batches reject invalid ordering, duplicates, unknown tools, and invalid arguments', async () => {
+  const cases = [
+    [{ id: 'f', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'greet' } }, { id: 's', name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: {} }],
+    [{ id: 's', name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: {} }, { id: 'f1', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} }, { id: 'f2', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} }],
+    [{ id: 'u', name: 'unknown_service', arguments: {} }, { id: 'f', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} }],
+    [{ id: 'i', name: TOOL_NAMES.GET_PROPERTY_DETAILS, arguments: { propertyId: 'bad-id' } }, { id: 'f', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {} }],
+  ];
+  for (const toolCalls of cases) {
+    let executionCount = 0;
+    const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls });
+    const engine = createAIEngine(provider, makeServices());
+    (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor.execute = async () => { executionCount++; return { success: true }; };
+    const response = await engine.processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    assert('malformed mixed finalize batch uses the existing safe fallback', response.structuredResponse.blocks.length === 0);
+    assert('malformed mixed finalize batch executes no sibling tools', executionCount === 0);
+  }
+});
+
 await assertAsync('Demo response plan cannot promise unavailable viewing lookup', async () => {
   const provider = new MockAIProvider();
   provider.enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'tc-m6-demo-slots', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: {
