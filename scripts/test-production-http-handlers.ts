@@ -87,6 +87,7 @@ class MockTenantClient {
   turns = new Map<string, Record<string, unknown>>();
   agencySettingsRows: unknown[];
   agencySettingsError = false;
+  failSessionInsert = false;
   failAtomicLeadCapture = false;
 
   constructor(agencyId = AGENCY_ID_A) {
@@ -178,7 +179,7 @@ class MockTenantClient {
         limit: (count: number) => { maxRows = count; return builder; },
         then: (resolve: (value: unknown) => void) => Promise.resolve({
           data: this.agencySettingsError ? null : filtered.slice(0, maxRows),
-          error: this.agencySettingsError ? { code: 'TEST_ERROR' } : null,
+          error: this.agencySettingsError ? { code: 'TEST_ERROR', message: 'SENTINEL settings exception' } : null,
         }).then(resolve),
       };
       return { select: () => builder } as unknown;
@@ -188,14 +189,18 @@ class MockTenantClient {
       return {
         insert: (row: Record<string, unknown>) => {
           const sid = String(row['session_id']);
-          this.sessions.set(sid, {
-            ...row,
-            created_at: new Date().toISOString(),
-            revoked_at: null,
-          });
+          if (!this.failSessionInsert) {
+            this.sessions.set(sid, {
+              ...row,
+              created_at: new Date().toISOString(),
+              revoked_at: null,
+            });
+          }
           return {
             select: () => ({
-              single: async () => ({ data: { session_id: sid }, error: null }),
+              single: async () => this.failSessionInsert
+                ? { data: null, error: { message: 'SENTINEL session insert exception' } }
+                : { data: { session_id: sid }, error: null },
             }),
           };
         },
@@ -1125,6 +1130,121 @@ void (async () => {
     assert.equal(mockClient.conversationEnsureCalls.length, 0);
     const body = await res.text();
     assert.equal(body.includes('TEST_ERROR'), false);
+  });
+
+  await test('session init emits distinct safe diagnostics for client, settings, and public-settings failures', async () => {
+    const cases = [
+      { stage: 'tenant_client_construction', category: 'tenant_client_unavailable', setup(client: MockTenantClient, infra: ProductionInfrastructure) {
+        infra.connectionFactory.getDatabaseClient = async () => { throw new Error('SENTINEL client failure'); };
+      } },
+      { stage: 'settings_repository_read', category: 'settings_unavailable_or_invalid', setup(client: MockTenantClient) {
+        client.agencySettingsError = true;
+      } },
+      { stage: 'public_settings_validation', category: 'public_settings_invalid', setup() {} },
+    ] as const;
+
+    for (const item of cases) {
+      const mockClient = new MockTenantClient(AGENCY_ID_A);
+      const { infra } = makeMockInfrastructure(mockClient);
+      item.setup(mockClient, infra);
+      const events: unknown[] = [];
+      const handler = createProductionSessionInitHandler({
+        infrastructure: infra,
+        signingConfig: SIGNING_CONFIG,
+        diagnosticLogger: (event) => events.push(event),
+        ...(item.stage === 'public_settings_validation'
+          ? { extractAgencySettings: () => { throw new Error('SENTINEL public validation failure'); } }
+          : {}),
+      });
+      const response = await handler(new Request('http://localhost/api/session/init', {
+        method: 'POST', headers: { origin: VALID_ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ embedToken: EMBED_TOKEN_A }),
+      }));
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), {
+        success: false,
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'Agency configuration is temporarily unavailable.' },
+      });
+      assert.deepEqual(events.map((event) => (event as { stage: string; category: string }).stage), [item.stage]);
+      assert.equal((events[0] as { category: string }).category, item.category);
+      const diagnosticOutput = JSON.stringify(events);
+      assert.equal(diagnosticOutput.includes('SENTINEL'), false);
+      assert.equal(diagnosticOutput.includes(EMBED_TOKEN_A), false);
+      assert.equal(diagnosticOutput.includes(VALID_ORIGIN), false);
+    }
+  });
+
+  await test('default session-init diagnostic logger emits one safe structured event', async () => {
+    const mockClient = new MockTenantClient(AGENCY_ID_A);
+    mockClient.agencySettingsError = true;
+    const { infra } = makeMockInfrastructure(mockClient);
+    const originalConsoleError = console.error;
+    const logged: unknown[][] = [];
+    console.error = (...args: unknown[]) => { logged.push(args); };
+    try {
+      const handler = createProductionSessionInitHandler({ infrastructure: infra, signingConfig: SIGNING_CONFIG });
+      const response = await handler(new Request('http://localhost/api/session/init', {
+        method: 'POST', headers: { origin: VALID_ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ embedToken: EMBED_TOKEN_A }),
+      }));
+      assert.equal(response.status, 503);
+      assert.equal(logged.length, 1);
+      assert.equal(logged[0]?.length, 1);
+      assert.equal(typeof logged[0]?.[0], 'string');
+      const event = JSON.parse(String(logged[0]?.[0])) as Record<string, unknown>;
+      assert.equal(event['event'], 'session_init_stage_failure');
+      assert.equal(event['stage'], 'settings_repository_read');
+      assert.equal(event['category'], 'settings_unavailable_or_invalid');
+      assert.deepEqual(Object.keys(event).sort(), ['category', 'deploymentVersion', 'event', 'stage']);
+      const output = JSON.stringify(event);
+      for (const forbidden of ['SENTINEL', 'private database detail', EMBED_TOKEN_A, VALID_ORIGIN, 'Agency Alpha']) {
+        assert.equal(output.includes(forbidden), false);
+      }
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
+
+  await test('origin assertion failures do not emit agency configuration diagnostics', async () => {
+    const mockClient = new MockTenantClient(AGENCY_ID_A);
+    const { infra } = makeMockInfrastructure(mockClient);
+    const events: unknown[] = [];
+    const handler = createProductionSessionInitHandler({
+      infrastructure: infra, signingConfig: SIGNING_CONFIG, hostedWidgetOrigin: 'https://widget.uqab.ai',
+      diagnosticLogger: (event) => events.push(event),
+    });
+    const response = await handler(new Request('https://widget.uqab.ai/api/session/init', {
+      method: 'POST',
+      headers: {
+        origin: 'https://widget.uqab.ai', 'x-widget-origin': VALID_ORIGIN,
+        'x-widget-origin-assertion': 'SENTINEL assertion content', 'content-type': 'application/json',
+      },
+      body: JSON.stringify({ embedToken: EMBED_TOKEN_A }),
+    }));
+    assert.equal(response.status, 400);
+    assert.equal(events.length, 0);
+    assert.equal(mockClient.sessions.size, 0);
+  });
+
+  await test('session persistence and conversation failures remain outside agency diagnostics', async () => {
+    for (const failure of ['session', 'conversation'] as const) {
+      const mockClient = new MockTenantClient(AGENCY_ID_A);
+      if (failure === 'session') mockClient.failSessionInsert = true;
+      else mockClient.failConversationEnsure = true;
+      const { infra } = makeMockInfrastructure(mockClient);
+      const events: unknown[] = [];
+      const handler = createProductionSessionInitHandler({
+        infrastructure: infra, signingConfig: SIGNING_CONFIG,
+        diagnosticLogger: (event) => events.push(event),
+      });
+      const response = await handler(new Request('http://localhost/api/session/init', {
+        method: 'POST', headers: { origin: VALID_ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ embedToken: EMBED_TOKEN_A }),
+      }));
+      assert.equal(response.status, 503);
+      assert.equal((await response.text()).includes('Session creation failed.'), true);
+      assert.equal(events.length, 0);
+    }
   });
 
   await test('session init fails closed when settings are missing', async () => {

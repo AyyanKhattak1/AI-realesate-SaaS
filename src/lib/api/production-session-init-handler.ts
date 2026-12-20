@@ -19,6 +19,8 @@
 import 'server-only';
 
 import type { ApiResponseSuccess, SessionInitResponse } from '../../types/api.ts';
+import type { AgencySettings } from '../../types/database.ts';
+import type { ITenantDatabaseClient } from '../../types/tenant.ts';
 import type { IOriginValidator } from '../../types/security.ts';
 import { getServerEnv, getSessionSigningConfig, type SessionSigningConfig } from '../env.ts';
 import { readBoundedJson } from '../security/body-reader.ts';
@@ -33,6 +35,7 @@ import { OriginValidator } from '../security/origin.ts';
 import {
   extractPublicAgencySettings,
   sessionInitRequestSchema,
+  type PublicAgencySettings,
 } from '../validation/session.ts';
 import { SupabaseTenantAgencySettingsRepository } from '../../modules/tenant/agency-settings-repository.ts';
 import {
@@ -51,6 +54,41 @@ export interface ProductionSessionInitHandlerDependencies {
   now?: () => number;
   nodeEnv?: string;
   hostedWidgetOrigin?: string;
+  diagnosticLogger?: (event: SessionInitDiagnosticEvent) => void;
+  extractAgencySettings?: typeof extractPublicAgencySettings;
+}
+
+export type SessionInitDiagnosticStage =
+  | 'tenant_client_construction'
+  | 'settings_repository_read'
+  | 'public_settings_validation';
+
+export interface SessionInitDiagnosticEvent {
+  event: 'session_init_stage_failure';
+  stage: SessionInitDiagnosticStage;
+  category: 'tenant_client_unavailable' | 'settings_unavailable_or_invalid' | 'public_settings_invalid';
+  deploymentVersion: string | null;
+}
+
+function deploymentVersion(): string | null {
+  const value = process.env.VERCEL_GIT_COMMIT_SHA;
+  return typeof value === 'string' && /^[a-f0-9]{7,40}$/i.test(value) ? value : null;
+}
+
+function emitSessionInitDiagnostic(
+  logger: ((event: SessionInitDiagnosticEvent) => void) | undefined,
+  stage: SessionInitDiagnosticStage,
+  category: SessionInitDiagnosticEvent['category'],
+): void {
+  const event: SessionInitDiagnosticEvent = {
+    event: 'session_init_stage_failure', stage, category, deploymentVersion: deploymentVersion(),
+  };
+  try {
+    if (logger) logger(event);
+    else console.error(JSON.stringify(event));
+  } catch {
+    // Diagnostics must not change the public response or session behavior.
+  }
 }
 
 /**
@@ -193,12 +231,27 @@ export function createProductionSessionInitHandler(
 
       // Validate tenant business settings before creating a durable session or
       // returning a token. A missing or malformed row must not produce a usable session.
-      let publicSettings: ReturnType<typeof extractPublicAgencySettings>;
+      let client: ITenantDatabaseClient;
       try {
-        const client = await infra.connectionFactory.getDatabaseClient(context);
-        const settings = await new SupabaseTenantAgencySettingsRepository(client).getSettings(context);
-        publicSettings = extractPublicAgencySettings(settings);
+        client = await infra.connectionFactory.getDatabaseClient(context);
       } catch {
+        emitSessionInitDiagnostic(deps?.diagnosticLogger, 'tenant_client_construction', 'tenant_client_unavailable');
+        throw new AppError('SERVICE_UNAVAILABLE', 'Agency configuration is temporarily unavailable.', 503);
+      }
+
+      let settings: AgencySettings;
+      try {
+        settings = await new SupabaseTenantAgencySettingsRepository(client).getSettings(context);
+      } catch {
+        emitSessionInitDiagnostic(deps?.diagnosticLogger, 'settings_repository_read', 'settings_unavailable_or_invalid');
+        throw new AppError('SERVICE_UNAVAILABLE', 'Agency configuration is temporarily unavailable.', 503);
+      }
+
+      let publicSettings: PublicAgencySettings;
+      try {
+        publicSettings = (deps?.extractAgencySettings ?? extractPublicAgencySettings)(settings);
+      } catch {
+        emitSessionInitDiagnostic(deps?.diagnosticLogger, 'public_settings_validation', 'public_settings_invalid');
         throw new AppError('SERVICE_UNAVAILABLE', 'Agency configuration is temporarily unavailable.', 503);
       }
 
