@@ -10,7 +10,7 @@ const { createDemoRuntime } = await import('../src/modules/demo/demo-runtime.ts'
 const fixedNow = Date.parse('2026-11-12T09:00:00.000Z');
 const signingConfig = { activeKid: 'test', keys: { test: `utf8:${'s'.repeat(32)}` } };
 const databaseConfig = {
-  supabaseUrl: 'https://demo-project.supabase.co',
+  supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co',
   serviceRoleKey: 'sb_secret_test-only-service-role-secret',
 };
 const agencySettings: AgencySettings = {
@@ -33,7 +33,7 @@ const agencySettings: AgencySettings = {
   updated_at: '2026-11-01T00:00:00.000Z',
 };
 
-const environmentKeys = ['NODE_ENV', 'DEMO_MODE_ENABLED', 'APP_URL', 'GEMINI_API_KEY'] as const;
+const environmentKeys = ['NODE_ENV', 'DEMO_MODE_ENABLED', 'APP_URL', 'GEMINI_API_KEY', 'DEMO_AGENCY_SUPABASE_URL', 'DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY'] as const;
 const environment = process.env as Record<string, string | undefined>;
 const previousEnvironment = Object.fromEntries(environmentKeys.map((key) => [key, environment[key]]));
 environment.NODE_ENV = 'test';
@@ -53,6 +53,72 @@ try {
     /not configured/,
     'runtime refuses to start without Gemini configuration when no provider is injected'
   );
+
+  const settingsDiagnostics: string[] = [];
+  const originalSettingsError = console.error;
+  console.error = (...values: unknown[]) => { settingsDiagnostics.push(String(values[0])); };
+  try {
+    const runSettingsLoader = (config: typeof databaseConfig, fetcher: typeof fetch) => createDemoRuntime({
+      databaseConfig: config, appUrl: 'https://demo.uqabai.example', signingConfig,
+      provider: new MockAIProvider(), fetcher, nodeEnv: 'test', conversationStore: new InMemoryConversationStore(),
+    }).getAgencySettings();
+    const cases: Array<{ category: string; config?: typeof databaseConfig; fetcher: typeof fetch }> = [
+      { category: 'fetch_exception', fetcher: async () => { throw new Error('PRIVATE_RAW_FETCH_EXCEPTION'); } },
+      { category: 'http_error', fetcher: async () => new Response('PRIVATE_RESPONSE_BODY', { status: 503 }) },
+      { category: 'invalid_json', fetcher: async () => new Response('{bad json', { status: 200 }) },
+      { category: 'unexpected_row_count', fetcher: async () => Response.json([]) },
+      { category: 'settings_schema_invalid', fetcher: async () => Response.json([{ ...agencySettings, agency_name: 42 }]) },
+    ];
+    for (const item of cases) {
+      settingsDiagnostics.length = 0;
+      await assert.rejects(
+        () => runSettingsLoader(item.config ?? databaseConfig, item.fetcher),
+        (error: unknown) => error instanceof Error && error.message === 'Demo Agency settings are temporarily unavailable.',
+      );
+      const joined = settingsDiagnostics.join('\n');
+      assert(joined.includes(`\"category\":\"${item.category}\"`), `${item.category} diagnostic emitted`);
+      assert(joined.includes('abcdefghijklmnopqrst'), 'safe project reference included');
+      assert(!joined.includes(databaseConfig.supabaseUrl) && !joined.includes(databaseConfig.serviceRoleKey));
+      assert(!joined.includes('PRIVATE_RAW_FETCH_EXCEPTION') && !joined.includes('PRIVATE_RESPONSE_BODY') && !joined.includes('UqabAI Demo Agency'));
+      if (item.category === 'http_error') assert(joined.includes('\"status\":503'));
+    }
+    settingsDiagnostics.length = 0;
+    const loadedSettings = await runSettingsLoader(databaseConfig, async () => Response.json([agencySettings]));
+    assert.equal(loadedSettings.agency_name, agencySettings.agency_name);
+    assert.equal(settingsDiagnostics.length, 0, 'valid settings do not emit a failure diagnostic');
+    settingsDiagnostics.length = 0;
+    const previousDemoMode = environment.DEMO_MODE_ENABLED;
+    const previousDemoUrl = environment.DEMO_AGENCY_SUPABASE_URL;
+    const previousDemoKey = environment.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY;
+    try {
+      delete environment.DEMO_AGENCY_SUPABASE_URL;
+      delete environment.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY;
+      resetEnvCacheForTesting();
+      assert.throws(() => createDemoRuntime({ provider: new MockAIProvider(), appUrl: 'https://demo.uqabai.example', signingConfig }), /not configured/);
+      assert(settingsDiagnostics.join('\n').includes('missing_configuration'));
+      assert(!settingsDiagnostics.join('\n').includes(databaseConfig.supabaseUrl) && !settingsDiagnostics.join('\n').includes(databaseConfig.serviceRoleKey));
+      settingsDiagnostics.length = 0;
+      environment.DEMO_MODE_ENABLED = 'true';
+      environment.DEMO_AGENCY_SUPABASE_URL = 'http://invalid-config.example';
+      environment.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY = 'PRIVATE_RAW_KEY_VALUE';
+      resetEnvCacheForTesting();
+      assert.throws(() => createDemoRuntime({ provider: new MockAIProvider(), appUrl: 'https://demo.uqabai.example', signingConfig }), /not configured/);
+      const invalidConfigurationLog = settingsDiagnostics.join('\n');
+      assert(invalidConfigurationLog.includes('invalid_configuration'));
+      assert(!invalidConfigurationLog.includes('invalid-config.example') && !invalidConfigurationLog.includes('PRIVATE_RAW_KEY_VALUE'));
+      assert(invalidConfigurationLog.includes('"projectRef":null'));
+    } finally {
+      if (previousDemoMode !== undefined) environment.DEMO_MODE_ENABLED = previousDemoMode;
+      else delete environment.DEMO_MODE_ENABLED;
+      if (previousDemoUrl !== undefined) environment.DEMO_AGENCY_SUPABASE_URL = previousDemoUrl;
+      else delete environment.DEMO_AGENCY_SUPABASE_URL;
+      if (previousDemoKey !== undefined) environment.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY = previousDemoKey;
+      else delete environment.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY;
+      resetEnvCacheForTesting();
+    }
+  } finally {
+    console.error = originalSettingsError;
+  }
 
   const provider = new MockAIProvider()
     .enqueue({

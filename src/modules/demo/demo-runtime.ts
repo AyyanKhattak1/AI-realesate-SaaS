@@ -63,6 +63,18 @@ export interface DemoRuntime {
 }
 
 async function readAgencySettings(config: DemoAgencyDatabaseConfig, fetcher: typeof fetch): Promise<AgencySettings> {
+  const hostname = (() => { try { return new URL(config.supabaseUrl).hostname; } catch { return ''; } })();
+  const projectCandidate = hostname.split('.')[0] ?? '';
+  const projectRef = /^[a-z0-9]{8,32}$/.test(projectCandidate) ? projectCandidate : null;
+  const configFields = {
+    urlConfigured: typeof config.supabaseUrl === 'string' && config.supabaseUrl.length > 0,
+    serviceRoleKeyConfigured: typeof config.serviceRoleKey === 'string' && config.serviceRoleKey.length > 0,
+    projectRef,
+  };
+  const diagnose = (category: string, status?: number) => console.error(JSON.stringify({
+    event: 'demo_agency_settings_diagnostic', category, ...configFields,
+    ...(typeof status === 'number' ? { status } : {}),
+  }));
   const endpoint = new URL('/rest/v1/agency_settings', config.supabaseUrl);
   endpoint.searchParams.set('select', AGENCY_SETTINGS_COLUMNS);
   endpoint.searchParams.set('is_singleton', 'eq.true');
@@ -77,19 +89,28 @@ async function readAgencySettings(config: DemoAgencyDatabaseConfig, fetcher: typ
       }),
     });
   } catch {
+    diagnose('fetch_exception');
     throw new Error(SETTINGS_ERROR);
   }
-  if (!response.ok) throw new Error(SETTINGS_ERROR);
+  if (!response.ok) {
+    diagnose('http_error', response.status);
+    throw new Error(SETTINGS_ERROR);
+  }
   let payload: unknown;
   try {
     payload = await response.json() as unknown;
   } catch {
+    diagnose('invalid_json');
     throw new Error(SETTINGS_ERROR);
   }
-  if (!Array.isArray(payload) || payload.length !== 1) throw new Error(SETTINGS_ERROR);
+  if (!Array.isArray(payload) || payload.length !== 1) {
+    diagnose('unexpected_row_count');
+    throw new Error(SETTINGS_ERROR);
+  }
   try {
     return parseAgencySettingsRow(payload[0]);
   } catch {
+    diagnose('settings_schema_invalid');
     throw new Error(SETTINGS_ERROR);
   }
 }
@@ -158,9 +179,35 @@ function unavailableService<T extends object>(): T {
 }
 
 export function createDemoRuntime(options: DemoRuntimeOptions = {}): DemoRuntime {
-  const env = getServerEnv();
-  const databaseConfig = options.databaseConfig ?? getDemoAgencyDatabaseConfig();
-  if (!databaseConfig) throw new Error(RUNTIME_ERROR);
+  const diagnoseConfiguration = (category: 'missing_configuration' | 'invalid_configuration', url: string | undefined, keyConfigured: boolean) => {
+    let projectRef: string | null = null;
+    try {
+      const candidate = new URL(url ?? '').hostname.split('.')[0] ?? '';
+      if (/^[a-z0-9]{20}$/.test(candidate)) projectRef = candidate;
+    } catch { /* Invalid configuration has no safe project reference. */ }
+    console.error(JSON.stringify({ event: 'demo_agency_settings_diagnostic', category, urlConfigured: Boolean(url?.trim()), serviceRoleKeyConfigured: keyConfigured, projectRef }));
+  };
+  let env: ReturnType<typeof getServerEnv>;
+  try {
+    env = getServerEnv();
+  } catch {
+    const url = process.env.DEMO_AGENCY_SUPABASE_URL;
+    const keyConfigured = Boolean(process.env.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY?.trim());
+    const category = !url?.trim() || !keyConfigured ? 'missing_configuration' : 'invalid_configuration';
+    diagnoseConfiguration(category, url, keyConfigured);
+    throw new Error(RUNTIME_ERROR);
+  }
+  let databaseConfig: DemoAgencyDatabaseConfig | undefined;
+  try {
+    databaseConfig = options.databaseConfig ?? getDemoAgencyDatabaseConfig() ?? undefined;
+  } catch {
+    diagnoseConfiguration('invalid_configuration', env.DEMO_AGENCY_SUPABASE_URL, Boolean(env.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY?.trim()));
+    throw new Error(RUNTIME_ERROR);
+  }
+  if (!databaseConfig) {
+    diagnoseConfiguration('missing_configuration', env.DEMO_AGENCY_SUPABASE_URL, Boolean(env.DEMO_AGENCY_SUPABASE_SERVICE_ROLE_KEY?.trim()));
+    throw new Error(RUNTIME_ERROR);
+  }
   const geminiApiKey = env.GEMINI_API_KEY;
   if (!options.provider && !geminiApiKey?.trim()) throw new Error(RUNTIME_ERROR);
   const signingConfig = options.signingConfig ?? getSessionSigningConfig(env);
