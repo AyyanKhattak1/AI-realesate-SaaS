@@ -1396,8 +1396,18 @@ await assertAsync('Malformed inventory and failed property details cannot create
     getInventoryFacets: async () => ({ inventoryCount: 1, cities: [{ name: 'Dubai', count: 99 }], neighbourhoods: [], propertyTypes: [{ type: 'villa', count: 1 }] }),
   } }));
   const inventoryContext = new ConversationContext(AGENCY_A_ID, CONV_1);
-  const inventoryResponse = await invalidInventoryEngine.processRequest({ conversationId: CONV_1, userMessage: 'How many homes are there?', agencySettings: mockAgencySettings, conversationContext: inventoryContext }, mockContextA);
+  const diagnosticLines: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...values: unknown[]) => { diagnosticLines.push(String(values[0])); };
+  let inventoryResponse;
+  try {
+    inventoryResponse = await invalidInventoryEngine.processRequest({ conversationId: CONV_1, userMessage: 'How many homes are there?', agencySettings: mockAgencySettings, conversationContext: inventoryContext }, mockContextA);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert('tool schema rejection emits its fixed diagnostic', diagnosticLines.some((line) => line.includes('"stage":"tool_schema"') && line.includes('"category":"invalid_data"')));
   assert('  M6: invalid facet totals render no inventory count or block', inventoryResponse.structuredResponse.blocks.length === 0 && !inventoryResponse.message.includes('99'));
+  assert('invalid inventory remains a safe visitor-facing failure', inventoryResponse.message.startsWith('I couldn’t verify that information right now.') && !inventoryResponse.message.includes('Dubai') && !inventoryResponse.message.includes('99'));
   inventoryProvider.assertAllConsumed();
 
   const detailsProvider = new MockAIProvider();

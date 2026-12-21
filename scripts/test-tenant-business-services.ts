@@ -491,33 +491,52 @@ void (async () => {
 
   await test('aggregates facets through the matching request-scoped tenant client and fails malformed results closed', async () => {
     const client = new MockTenantClient(AGENCY_ID_A);
-    client.inventoryResult = { inventoryCount: 2, cities: [{ name: 'London', count: 2 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 2 }] };
-    const service = new TenantPropertyService({ client: client.asClient() });
-    const result = await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A));
-    assert.deepEqual(result, client.inventoryResult);
-    assert.deepEqual(client.lastInventoryRpcArgs, { p_demo_only: false });
-    await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_B)), /Tenant database client mismatch/);
-    client.inventoryResult = { inventoryCount: 3, cities: [], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 2 }] };
-    await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_A)), /temporarily unavailable/);
-    const invalidResults = [
-      { inventoryCount: 1, cities: [{ name: 'London', count: 2 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 1 }] },
-      { inventoryCount: 1, cities: [{ name: 'London', count: 1 }, { name: 'Paris', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 1 }] },
-      { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 1 }] },
-      { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'Paris', count: 1 }], propertyTypes: [{ type: 'apartment', count: 1 }] },
-      { inventoryCount: 3, cities: [{ name: 'London', count: 2 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 3 }], propertyTypes: [{ type: 'apartment', count: 3 }] },
-      { inventoryCount: 4, cities: [{ name: 'London', count: 3 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }, { name: 'Mayfair', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 4 }] },
-      { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'villa', count: 0 }] },
-    ];
-    for (const invalid of invalidResults) {
-      client.inventoryResult = invalid;
+    const diagnosticLines: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...values: unknown[]) => { diagnosticLines.push(String(values[0])); };
+    try {
+      client.inventoryResult = { inventoryCount: 2, cities: [{ name: 'London', count: 2 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 2 }] };
+      const service = new TenantPropertyService({ client: client.asClient() });
+      const result = await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A));
+      assert.deepEqual(result, client.inventoryResult);
+      assert.deepEqual(client.lastInventoryRpcArgs, { p_demo_only: false });
+      assert.equal(diagnosticLines.length, 0, 'valid Agency A-shaped inventory emits no failure diagnostic');
+      await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_B)), /Tenant database client mismatch/);
+      client.inventoryResult = { inventoryCount: 3, cities: [], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 2 }] };
       await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_A)), /temporarily unavailable/);
+      const invalidResults = [
+        { inventoryCount: 1, cities: [{ name: 'London', count: 2 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 1 }] },
+        { inventoryCount: 1, cities: [{ name: 'London', count: 1 }, { name: 'Paris', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 1 }] },
+        { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 1 }] },
+        { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'Paris', count: 1 }], propertyTypes: [{ type: 'apartment', count: 1 }] },
+        { inventoryCount: 3, cities: [{ name: 'London', count: 2 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 3 }], propertyTypes: [{ type: 'apartment', count: 3 }] },
+        { inventoryCount: 4, cities: [{ name: 'London', count: 3 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 2 }, { name: 'Mayfair', city: 'London', count: 2 }], propertyTypes: [{ type: 'apartment', count: 4 }] },
+        { inventoryCount: 1, cities: [{ name: 'London', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'villa', count: 0 }] },
+      ];
+      for (const invalid of invalidResults) {
+        client.inventoryResult = invalid;
+        await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_A)), /temporarily unavailable/);
+      }
+      client.inventoryResult = { inventoryCount: 4, cities: [{ name: 'London', count: 2 }, { name: 'Paris', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 1 }, { name: 'Soho', city: 'Paris', count: 1 }], propertyTypes: [{ type: 'apartment', count: 4 }] };
+      assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 4);
+      client.inventoryResult = { inventoryCount: 2, cities: [{ name: 'London', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 2 }] };
+      assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 2, 'records missing optional geography remain in total and type counts');
+      client.inventoryResult = { inventoryCount: 0, cities: [], neighbourhoods: [], propertyTypes: [] };
+      assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 0);
+      client.failNextRpc = true;
+      await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_A)), /temporarily unavailable/);
+      const rpcDiagnostic = diagnosticLines.map((line) => JSON.parse(line) as Record<string, unknown>).find((event) => event.category === 'rpc_error');
+      assert.equal(rpcDiagnostic?.stage, 'rpc');
+      assert.equal(rpcDiagnostic?.errorCode, 'UNKNOWN');
+      client.inventoryResult = { inventoryCount: 3, cities: [], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 2 }] };
+      await assert.rejects(() => service.getInventoryFacets(makeTenantContext(AGENCY_ID_A)), /temporarily unavailable/);
+      const schemaDiagnostic = diagnosticLines.map((line) => JSON.parse(line) as Record<string, unknown>).find((event) => event.stage === 'service_schema');
+      assert.equal(schemaDiagnostic?.category, 'invalid_data');
+      assert.equal(diagnosticLines.join('\n').includes('Database RPC failure'), false);
+      assert.equal(diagnosticLines.join('\n').includes('London'), false);
+    } finally {
+      console.warn = originalWarn;
     }
-    client.inventoryResult = { inventoryCount: 4, cities: [{ name: 'London', count: 2 }, { name: 'Paris', count: 1 }], neighbourhoods: [{ name: 'Soho', city: 'London', count: 1 }, { name: 'Soho', city: 'Paris', count: 1 }], propertyTypes: [{ type: 'apartment', count: 4 }] };
-    assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 4);
-    client.inventoryResult = { inventoryCount: 2, cities: [{ name: 'London', count: 1 }], neighbourhoods: [], propertyTypes: [{ type: 'apartment', count: 2 }] };
-    assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 2, 'records missing optional geography remain in total and type counts');
-    client.inventoryResult = { inventoryCount: 0, cities: [], neighbourhoods: [], propertyTypes: [] };
-    assert.equal((await service.getInventoryFacets(makeTenantContext(AGENCY_ID_A))).inventoryCount, 0);
   });
 
   await test('retrieves property by valid ID', async () => {

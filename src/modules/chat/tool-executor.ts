@@ -260,7 +260,10 @@ export class ToolExecutor {
       }
       const rawData: unknown = await this.services.propertyService.getInventoryFacets(context, { signal });
       const parsed = inventoryFacetsSchema.safeParse(rawData);
-      if (!parsed.success) return { success: false, error: 'Inventory facets could not be verified.', code: 'SERVICE_UNAVAILABLE' };
+      if (!parsed.success) {
+        console.warn(JSON.stringify({ event: 'tenant_inventory_diagnostic', stage: 'tool_schema', category: 'invalid_data' }));
+        return { success: false, error: 'Inventory facets could not be verified.', code: 'SERVICE_UNAVAILABLE' };
+      }
       return { success: true, source: 'agency_catalog', data: {
         ...parsed.data,
         snapshotAt: new Date().toISOString(),

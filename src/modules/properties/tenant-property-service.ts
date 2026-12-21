@@ -143,9 +143,16 @@ export class TenantPropertyService implements IPropertyService {
     if (options?.signal?.aborted) throw new Error('Inventory facet operation was aborted.');
     const client = await this.getClient(context);
     const { data, error } = await client.rpc('get_inventory_facets', { p_demo_only: false });
-    if (error) throw new Error(DB_ERROR);
+    if (error) {
+      const rawCode = typeof error.code === 'string' && /^[A-Z0-9_]{1,16}$/.test(error.code) ? error.code : 'UNKNOWN';
+      console.warn(JSON.stringify({ event: 'tenant_inventory_diagnostic', stage: 'rpc', category: 'rpc_error', errorCode: rawCode }));
+      throw new Error(DB_ERROR);
+    }
     const parsed = inventoryFacetsSchema.safeParse(data);
-    if (!parsed.success) throw new Error(DB_ERROR);
+    if (!parsed.success) {
+      console.warn(JSON.stringify({ event: 'tenant_inventory_diagnostic', stage: 'service_schema', category: 'invalid_data' }));
+      throw new Error(DB_ERROR);
+    }
     return parsed.data;
   }
 
