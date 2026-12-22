@@ -1,4 +1,5 @@
 import { ChatWidget } from '../components/widget/ChatWidget.tsx';
+import { connection } from 'next/server';
 import { getAgencyDeploymentTenantConfig, getServerEnv } from '../lib/env.ts';
 import { extractPublicAgencySettings } from '../lib/validation/session.ts';
 import { createProductionInfrastructure } from '../lib/runtime/production-runtime.ts';
@@ -9,6 +10,7 @@ import styles from './home.module.css';
 export const instant = false;
 
 export default async function Home() {
+  await connection();
   try {
     const deployment = getAgencyDeploymentTenantConfig();
     const origin = new URL(getServerEnv().APP_URL).origin;
