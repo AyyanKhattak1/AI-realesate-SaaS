@@ -569,10 +569,6 @@ function makeMockInfrastructure(mockClient: MockTenantClient) {
   };
 
   const infra: ProductionInfrastructure = {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    registry: mockRegistry as any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    credentialResolver: mockCredentials as any,
     connectionFactory,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     aiProvider: mockGeminiProvider as any,

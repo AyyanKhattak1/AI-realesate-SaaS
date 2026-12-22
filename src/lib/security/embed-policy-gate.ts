@@ -11,6 +11,7 @@ export type EmbedPolicyDiagnosticEvent = { correlationId: string; reason: Tenant
 type EmbedPolicyDiagnostic = (event: EmbedPolicyDiagnosticEvent) => void;
 
 const EMBED_POLICY_DIAGNOSTIC_REASONS = [
+  'deployment_configuration_invalid',
   'registry_configuration_unavailable',
   'registry_fetch_failed',
   'registry_http_error',

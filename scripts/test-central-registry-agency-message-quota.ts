@@ -190,4 +190,78 @@ await test('concurrent mocked retries preserve one original reservation result a
   assert(results.every((result) => result.outcome === 'replayed' && result.periodStart === '2026-12-01'));
 });
 
+await test('Agency deployment adapter uses the local RPC and sends trusted status and configured quota', async () => {
+  let requestUrl = '';
+  let body: Record<string, unknown> = {};
+  const local = new CentralRegistryAgencyMessageQuotaRepository({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: roleKey }),
+    rpcName: 'reserve_deployment_message', deploymentLocal: true, now: fixedNow,
+    fetcher: async (input, init) => {
+      requestUrl = String(input); body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json([{ outcome: 'reserved', reservation_outcome: 'reserved', reservation_period: '2026-11-01', used_count: 1 }]);
+    },
+  });
+  assert.deepEqual(await local.reserveMessage(context, key, fingerprint), { outcome: 'reserved', reservationOutcome: 'reserved', usedCount: '1', periodStart: '2026-11-01' });
+  assert.equal(requestUrl, 'https://abcdefghijklmnopqrst.supabase.co/rest/v1/rpc/reserve_deployment_message');
+  assert.deepEqual(body, { p_period_start: '2026-11-01', p_idempotency_key: key, p_request_fingerprint: fingerprint, p_monthly_limit: 1, p_agency_active: true });
+  const inactiveContext = { ...context, agency: { ...context.agency, status: 'suspended' as const } };
+  const inactive = new CentralRegistryAgencyMessageQuotaRepository({
+    getDatabase: () => db, rpcName: 'reserve_deployment_message', deploymentLocal: true, now: fixedNow,
+    fetcher: async (_input, init) => {
+      assert.equal(JSON.parse(String(init?.body)).p_agency_active, false);
+      return Response.json([{ outcome: 'inactive_agency', reservation_outcome: 'exhausted', reservation_period: '2026-11-01', used_count: null }]);
+    },
+  });
+  assert.deepEqual(await inactive.reserveMessage(inactiveContext, key, fingerprint), { outcome: 'inactive_agency' });
+});
+
+await test('Agency deployment adapter preserves all seven quota outcomes and fails closed on invalid RPC data', async () => {
+  const cases: Array<{ row: Record<string, unknown>; expected: string }> = [
+    { row: { outcome: 'reserved', reservation_outcome: 'reserved', reservation_period: '2026-11-01', used_count: 1 }, expected: 'reserved' },
+    { row: { outcome: 'exhausted', reservation_outcome: 'exhausted', reservation_period: '2026-11-01', used_count: null }, expected: 'exhausted' },
+    { row: { outcome: 'replayed', reservation_outcome: 'reserved', reservation_period: '2026-11-01', used_count: 1 }, expected: 'replayed' },
+    { row: { outcome: 'conflict', reservation_outcome: 'reserved', reservation_period: '2026-11-01', used_count: 1 }, expected: 'conflict' },
+    { row: { outcome: 'inactive_agency', reservation_outcome: 'exhausted', reservation_period: '2026-11-01', used_count: null }, expected: 'inactive_agency' },
+    { row: { outcome: 'invalid_request', reservation_outcome: 'exhausted', reservation_period: '2026-11-01', used_count: null }, expected: 'invalid_request' },
+    { row: { outcome: 'storage_failure', reservation_outcome: 'exhausted', reservation_period: '2026-11-01', used_count: null }, expected: 'registry_failure' },
+  ];
+  for (const item of cases) {
+    const local = new CentralRegistryAgencyMessageQuotaRepository({
+      getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: roleKey }),
+      rpcName: 'reserve_deployment_message', deploymentLocal: true, now: fixedNow,
+      fetcher: async () => Response.json([item.row]),
+    });
+    assert.equal((await local.reserveMessage(context, key, fingerprint)).outcome, item.expected);
+  }
+  const unavailable = new CentralRegistryAgencyMessageQuotaRepository({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: roleKey }),
+    rpcName: 'reserve_deployment_message', deploymentLocal: true, now: fixedNow,
+    fetcher: async () => Response.json([{ outcome: 'storage_failure' }]),
+  });
+  assert.deepEqual(await unavailable.reserveMessage(context, key, fingerprint), { outcome: 'registry_failure' });
+  const transportFailure = new CentralRegistryAgencyMessageQuotaRepository({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: roleKey }),
+    rpcName: 'reserve_deployment_message', deploymentLocal: true, now: fixedNow,
+    fetcher: async () => { throw new Error(roleKey); },
+  });
+  assert.deepEqual(await transportFailure.reserveMessage(context, key, fingerprint), { outcome: 'registry_failure' });
+});
+
+await test('deployment migration documents outcome mapping, idempotency serialization, and service-only RPC grants', async () => {
+  const sql = await readFile(new URL('../supabase/migrations/20261221000000_agency_deployment_enforcement.sql', import.meta.url), 'utf8');
+  for (const outcome of ['reserved', 'exhausted', 'replayed', 'conflict', 'inactive_agency', 'invalid_request', 'storage_failure']) assert.match(sql, new RegExp(outcome));
+  assert.match(sql, /pg_advisory_xact_lock/);
+  assert.match(sql, /request_fingerprint <> p_request_fingerprint/);
+  assert.match(sql, /p_period_start <> v_current_period/);
+  assert.match(sql, /FROM PUBLIC, anon, authenticated, service_role/);
+  assert.match(sql, /TO service_role/);
+  assert.match(sql, /SET search_path = pg_catalog, pg_temp/);
+  assert.match(sql, /deployment_message_reservations_retention_idx[\s\S]+period_start, idempotency_key/);
+  assert.match(sql, /period_start < v_cutoff/);
+  assert.match(sql, /LIMIT 100[\s\S]+FOR UPDATE SKIP LOCKED/);
+  assert.match(sql, /cleanup_deployment_enforcement_batch\(\)/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION public\.cleanup_deployment_enforcement/);
+  assert.equal((sql.match(/PERFORM private\.cleanup_deployment_enforcement_batch\(\)/g) ?? []).length, 2, 'both enforcement RPCs opportunistically run cleanup');
+});
+
 process.stdout.write(`Passed ${passed} tests.\n`);

@@ -110,24 +110,30 @@ assert.deepEqual(Object.keys(logged[0]?.[1] as Record<string, unknown>).sort(), 
 assert.equal(JSON.stringify(logged).includes(embedToken), false);
 assert.equal(JSON.stringify(logged).includes(sentinel), false);
 
-const environmentKeys = ['CENTRAL_REGISTRY_SUPABASE_URL', 'CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'] as const;
+const environmentKeys = [
+  'AGENCY_DEPLOYMENT_AGENCY_ID', 'AGENCY_DEPLOYMENT_EMBED_TOKEN', 'AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON',
+  'AGENCY_DEPLOYMENT_STATUS', 'AGENCY_DEPLOYMENT_RATE_LIMIT_RPM', 'AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA',
+  'AGENCY_DEPLOYMENT_SLUG', 'AGENCY_DEPLOYMENT_NAME', 'AGENCY_DEPLOYMENT_TIMEZONE',
+  'AGENCY_DEPLOYMENT_SUPABASE_URL', 'AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY',
+] as const;
 const previousEnvironment = environmentKeys.map((key) => process.env[key]);
-const previousFetch = globalThis.fetch;
 const previousProxyWarn = console.warn;
 const proxyLogs: unknown[][] = [];
-let proxyMode: 'success' | 'unknown-token' | 'registry-failure' = 'success';
-let proxyRequestCount = 0;
-process.env.CENTRAL_REGISTRY_SUPABASE_URL = 'https://registry-project.supabase.co';
-process.env.CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY = sentinel;
-globalThis.fetch = async (input: RequestInfo | URL): Promise<Response> => {
-  proxyRequestCount++;
-  const table = new URL(String(input)).pathname.split('/').at(-1) ?? '';
-  if (proxyMode === 'registry-failure') return new Response(sentinel, { status: 503 });
-  if (proxyMode === 'unknown-token' && table === 'agency_embed_tokens') return Response.json([]);
-  return Response.json(baseRows[table] ?? []);
-};
+process.env.AGENCY_DEPLOYMENT_AGENCY_ID = agencyId;
+process.env.AGENCY_DEPLOYMENT_EMBED_TOKEN = embedToken;
+process.env.AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON = '["agency.example"]';
+process.env.AGENCY_DEPLOYMENT_STATUS = 'active';
+process.env.AGENCY_DEPLOYMENT_RATE_LIMIT_RPM = '50';
+process.env.AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA = '100';
+process.env.AGENCY_DEPLOYMENT_SLUG = 'agency-one';
+process.env.AGENCY_DEPLOYMENT_NAME = 'Agency One';
+process.env.AGENCY_DEPLOYMENT_TIMEZONE = 'UTC';
+process.env.AGENCY_DEPLOYMENT_SUPABASE_URL = 'https://abcdefghijklmnopqrst.supabase.co';
+process.env.AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY = 'test-deployment-service-role-key';
 console.warn = (...args: unknown[]) => { proxyLogs.push(args); };
 try {
+  const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
+  resetEnvCacheForTesting();
   const { NextRequest } = await import('next/server');
   const { proxy } = await import('../src/proxy.ts');
   const successResponse = await proxy(new NextRequest(`https://widget.example/embed/${embedToken}`));
@@ -136,15 +142,12 @@ try {
   assert.equal(successResponse.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(proxyLogs, []);
 
-  const countBeforeMalformedToken = proxyRequestCount;
   const malformedTokenResponse = await proxy(new NextRequest('https://widget.example/embed/a'));
   assert.equal(malformedTokenResponse.status, 404);
   assert.equal(await malformedTokenResponse.text(), 'Not found');
-  assert.equal(proxyRequestCount, countBeforeMalformedToken);
   assert.deepEqual(proxyLogs, []);
 
-  proxyMode = 'unknown-token';
-  const unknownTokenResponse = await proxy(new NextRequest(`https://widget.example/embed/${embedToken}`));
+  const unknownTokenResponse = await proxy(new NextRequest(`https://widget.example/embed/${'b'.repeat(64)}`));
   assert.equal(unknownTokenResponse.status, 404);
   assert.equal(await unknownTokenResponse.text(), 'Not found');
   assert.equal(proxyLogs.length, 1);
@@ -155,31 +158,33 @@ try {
   assert.equal(unknownTokenPayload.reason, 'token_invalid');
 
   proxyLogs.length = 0;
-  proxyMode = 'registry-failure';
-  const registryFailureResponse = await proxy(new NextRequest(`https://widget.example/embed/${embedToken}`));
-  assert.equal(registryFailureResponse.status, 503);
-  assert.equal(await registryFailureResponse.text(), 'Widget policy is temporarily unavailable.');
-  assert.equal(registryFailureResponse.headers.get('content-security-policy'), "frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
-  assert.equal(registryFailureResponse.headers.get('cache-control'), 'private, no-store');
-  assert.equal(registryFailureResponse.headers.get('x-content-type-options'), 'nosniff');
+  process.env.AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON = '{invalid-json';
+  resetEnvCacheForTesting();
+  const configFailureResponse = await proxy(new NextRequest(`https://widget.example/embed/${embedToken}`));
+  assert.equal(configFailureResponse.status, 503);
+  assert.equal(await configFailureResponse.text(), 'Widget policy is temporarily unavailable.');
+  assert.equal(configFailureResponse.headers.get('content-security-policy'), "frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+  assert.equal(configFailureResponse.headers.get('cache-control'), 'private, no-store');
+  assert.equal(configFailureResponse.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(proxyLogs.length, 1);
   assert.deepEqual(proxyLogs[0]?.[0], 'embed_policy_denied');
-  const registryFailurePayload = proxyLogs[0]?.[1] as Record<string, unknown>;
-  assert.deepEqual(Object.keys(registryFailurePayload).sort(), ['correlationId', 'reason']);
-  assert.match(String(registryFailurePayload.correlationId), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
-  assert.equal(registryFailurePayload.reason, 'registry_http_error');
+  const configFailurePayload = proxyLogs[0]?.[1] as Record<string, unknown>;
+  assert.deepEqual(Object.keys(configFailurePayload).sort(), ['correlationId', 'reason']);
+  assert.match(String(configFailurePayload.correlationId), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+  assert.equal(configFailurePayload.reason, 'deployment_configuration_invalid');
   const serializedProxyLogs = JSON.stringify(proxyLogs);
   assert.equal(serializedProxyLogs.includes(embedToken), false);
   assert.equal(serializedProxyLogs.includes(sentinel), false);
-  assert.equal(serializedProxyLogs.includes('registry-project.supabase.co'), false);
+  assert.equal(serializedProxyLogs.includes('agency.example'), false);
 } finally {
   console.warn = previousProxyWarn;
-  globalThis.fetch = previousFetch;
   for (const [index, key] of environmentKeys.entries()) {
     const previousValue = previousEnvironment[index];
     if (previousValue === undefined) delete process.env[key];
     else process.env[key] = previousValue;
   }
+  const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
+  resetEnvCacheForTesting();
 }
 
 const allowedEvents: unknown[] = [];

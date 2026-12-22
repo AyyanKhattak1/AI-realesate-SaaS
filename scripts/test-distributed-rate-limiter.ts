@@ -145,6 +145,41 @@ await test('PostgREST adapter sends the exact RPC contract without raw identifie
   await assert.rejects(unavailable.consume({ scope: 'ip', bucketHash, limit: 5, windowSeconds: 60 }), (error: unknown) => error instanceof Error && !error.message.includes(hmacKey));
 });
 
+await test('Agency deployment rate adapter calls local RPC with the strict existing response contract', async () => {
+  let requestUrl = '';
+  let body: unknown;
+  const storage = new CentralRegistryDistributedRateLimitStorage({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: 'synthetic-agency-role-key' }),
+    rpcName: 'consume_deployment_rate_limit',
+    fetcher: async (input, init) => {
+      requestUrl = String(input); body = JSON.parse(String(init?.body));
+      return Response.json([{ allowed: false, current_count: 2, reset_at: '2026-11-19T12:01:00.000Z' }]);
+    },
+  });
+  const result = await storage.consume({ scope: 'tenant', bucketHash: 'cd'.repeat(32), limit: 1, windowSeconds: 60 });
+  assert.equal(requestUrl, 'https://abcdefghijklmnopqrst.supabase.co/rest/v1/rpc/consume_deployment_rate_limit');
+  assert.deepEqual(body, { p_scope: 'tenant', p_bucket_hash: 'cd'.repeat(32), p_limit: 1, p_window_seconds: 60 });
+  assert.deepEqual(result, [{ allowed: false, current_count: 2, reset_at: '2026-11-19T12:01:00.000Z' }]);
+  const limiter = makeLimiter({ async consume() { return result; } });
+  const limited = await limiter.checkTenant(context(agencyA), 'chat', { limit: 1, windowSeconds: 60 });
+  assert.equal(limited.outcome, 'limited');
+});
+
+await test('invalid deployment rate RPC responses and database errors remain unavailable', async () => {
+  const malformed = new CentralRegistryDistributedRateLimitStorage({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: 'synthetic-agency-role-key' }),
+    rpcName: 'consume_deployment_rate_limit', fetcher: async () => Response.json([{ allowed: 'true', current_count: 1, reset_at: 'bad' }]),
+  });
+  const malformedDecision = await makeLimiter({ async consume(request) { return malformed.consume(request); } }).checkIp(ipA, 'chat', policy);
+  assert.deepEqual(malformedDecision, { outcome: 'unavailable' });
+  const failed = new CentralRegistryDistributedRateLimitStorage({
+    getDatabase: () => ({ supabaseUrl: 'https://abcdefghijklmnopqrst.supabase.co', serviceRoleKey: 'synthetic-agency-role-key' }),
+    rpcName: 'consume_deployment_rate_limit', fetcher: async () => Response.json({ code: '42501' }, { status: 403 }),
+  });
+  const failedDecision = await makeLimiter({ async consume(request) { return failed.consume(request); } }).checkIp(ipA, 'chat', policy);
+  assert.deepEqual(failedDecision, { outcome: 'unavailable' });
+});
+
 await test('production limiter has no in-memory fallback and migration defines only bounded atomic hashed buckets', async () => {
   const source = await readFile(new URL('../src/lib/security/distributed-rate-limiter.ts', import.meta.url), 'utf8');
   const migration = await readFile(new URL('../supabase/registry/supabase/migrations/20261119000000_distributed_rate_limit_counters.sql', import.meta.url), 'utf8');
@@ -154,6 +189,14 @@ await test('production limiter has no in-memory fallback and migration defines o
   assert.match(migration, /ON CONFLICT \(scope, bucket_hash, window_seconds, window_start\)/);
   assert.match(migration, /WHERE bucket\.request_count < p_limit/);
   assert.match(migration, /ALTER TABLE distributed_rate_limit_counters ENABLE ROW LEVEL SECURITY/);
+  const deploymentMigration = await readFile(new URL('../supabase/migrations/20261221000000_agency_deployment_enforcement.sql', import.meta.url), 'utf8');
+  assert.match(deploymentMigration, /PRIMARY KEY \(scope, bucket_hash, window_start\)/);
+  assert.match(deploymentMigration, /RETURNS TABLE \(allowed boolean, current_count bigint, reset_at timestamptz\)/);
+  assert.match(deploymentMigration, /ON CONFLICT \(scope, bucket_hash, window_start\)/);
+  assert.match(deploymentMigration, /delayed across a boundary can update only its original row/);
+  assert.match(deploymentMigration, /deployment_rate_counters_cleanup_idx[\s\S]+expires_at, scope, bucket_hash, window_start/);
+  assert.match(deploymentMigration, /LIMIT 100[\s\S]+FOR UPDATE SKIP LOCKED/);
+  assert.match(deploymentMigration, /PERFORM private\.cleanup_deployment_enforcement_batch\(\)/);
 });
 
 process.stdout.write(`Passed ${passed} tests.\n`);

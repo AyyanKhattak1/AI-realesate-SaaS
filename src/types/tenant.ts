@@ -11,23 +11,24 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  */
 
 /**
- * Metadata and operational quotas resolved authoritatively from the Central Tenant Registry.
- * Contains ZERO agency business records (properties, leads, messages, etc.).
+ * Trusted agency identity and operational metadata supplied by the deployment-pinned
+ * resolver in production. Registry-backed implementations remain available to legacy
+ * tooling and tests, but are not part of the production request composition.
  */
 export interface TenantAgencyConfig {
-  /** Central Tenant Registry Agency UUID */
+  /** Agency UUID pinned by trusted server-side deployment configuration. */
   id: string;
   /** Unique URL-friendly agency identifier (e.g. 'summit-realty') */
   slug: string;
   /** Display name of the agency */
   name: string;
-  /** Authoritative list of whitelisted origin domains for CORS & embed checks */
+  /** Trusted allowlist of website domains for CORS and embed checks. */
   verifiedDomains: string[];
   /** Lifecycle status of the agency */
   status: 'active' | 'suspended' | 'revoked' | 'pending_setup';
   /** Rate limit in requests per minute per IP */
   rateLimitRpm: number;
-  /** Maximum assistant messages permitted in the current billing cycle */
+  /** Server-configured maximum enforced atomically by the deployment database. */
   monthlyMessageQuota: number;
   /** Count of messages consumed in the active cycle */
   currentMonthMessageCount: number;
@@ -147,7 +148,7 @@ export interface TenantDatabaseCredentials {
 export interface TenantContext {
   agency: TenantAgencyConfig;
   resolvedAt: Date;
-  /** Registry snapshot only; it does not provide production quota guarantees. */
+  /** Non-authoritative usage snapshot; production quota enforcement uses the deployment RPC. */
   quotaSnapshot?: TenantQuotaSnapshot;
 }
 
@@ -216,6 +217,7 @@ export interface TenantResolutionFailure {
 export type TenantResolutionResult = TenantResolutionSuccess | TenantResolutionFailure;
 
 export type TenantEmbedPolicyDiagnosticReason =
+  | 'deployment_configuration_invalid'
   | 'registry_configuration_unavailable'
   | 'registry_fetch_failed'
   | 'registry_http_error'

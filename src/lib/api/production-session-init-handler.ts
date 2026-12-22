@@ -8,7 +8,7 @@
  * 3. Bounded JSON reading (64 KB cap).
  * 4. Request schema validation (sessionInitRequestSchema).
  * 5. Distributed IP rate limiting (IDistributedRateLimiter).
- * 6. Tenant resolution via RegistryTenantResolver.
+ * 6. Deployment-pinned tenant resolution.
  * 7. Agency verified-domain authorization.
  * 8. Agency active lifecycle check.
  * 9. Distributed Tenant RPM rate limiting.
@@ -162,7 +162,7 @@ export function createProductionSessionInitHandler(
         throw new AppError('SERVICE_UNAVAILABLE', 'Rate limiting service unavailable.', 503);
       }
 
-      // 7. Resolve Tenant via RegistryTenantResolver
+      // 7. Resolve only the agency configured for this deployment.
       const tenantResult = await infra.tenantResolver.resolveTenant({
         embedToken,
         origin: canonicalOrigin,

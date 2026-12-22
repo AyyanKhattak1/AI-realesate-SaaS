@@ -3,7 +3,7 @@ import 'server-only';
 
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { getCentralRegistryDatabaseConfig, type CentralRegistryDatabaseConfig } from '../env.ts';
+import { getAgencyDeploymentDatabaseConfig, getCentralRegistryDatabaseConfig, type CentralRegistryDatabaseConfig } from '../env.ts';
 import { createSupabaseRestHeaders } from '../supabase-rest-headers.ts';
 import { createDeploymentDistributedRateLimitKeySource, type DistributedRateLimitKeySource } from './distributed-rate-limit-key-source.ts';
 import type { TenantContext } from '../../types/tenant.ts';
@@ -44,6 +44,7 @@ export interface IDistributedRateLimiter {
 
 export interface CentralRegistryDistributedRateLimitStorageDependencies {
   getDatabase(): CentralRegistryDatabaseConfig;
+  rpcName?: 'consume_distributed_rate_limit' | 'consume_deployment_rate_limit';
   fetcher?: typeof fetch;
   timeoutMs?: number;
 }
@@ -106,11 +107,13 @@ export class CentralRegistryDistributedRateLimitStorage implements DistributedRa
   private readonly getDatabase: () => CentralRegistryDatabaseConfig;
   private readonly fetcher: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly rpcName: 'consume_distributed_rate_limit' | 'consume_deployment_rate_limit';
 
   constructor(dependencies: CentralRegistryDistributedRateLimitStorageDependencies = { getDatabase: getCentralRegistryDatabaseConfig }) {
     this.getDatabase = dependencies.getDatabase;
     this.fetcher = dependencies.fetcher ?? fetch;
     this.timeoutMs = dependencies.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.rpcName = dependencies.rpcName ?? 'consume_distributed_rate_limit';
   }
 
   async consume(request: DistributedRateLimitBucketRequest): Promise<unknown> {
@@ -120,7 +123,7 @@ export class CentralRegistryDistributedRateLimitStorage implements DistributedRa
     try {
       const database = this.getDatabase();
       if (!safeDatabaseConfig(database)) throw new Error('Registry unavailable.');
-      const response = await this.fetcher(new URL('/rest/v1/rpc/consume_distributed_rate_limit', database.supabaseUrl), {
+      const response = await this.fetcher(new URL(`/rest/v1/rpc/${this.rpcName}`, database.supabaseUrl), {
         method: 'POST',
         headers: createSupabaseRestHeaders(database.serviceRoleKey, { 'content-type': 'application/json', accept: 'application/json' }),
         body: JSON.stringify({
@@ -232,5 +235,21 @@ export function createCentralRegistryDistributedRateLimiter(
   return new DistributedRateLimiter({
     keySource: options.keySource ?? createDeploymentDistributedRateLimitKeySource(),
     storage: options.storage ?? new CentralRegistryDistributedRateLimitStorage({ getDatabase: getCentralRegistryDatabaseConfig }),
+  });
+}
+
+/** Production deployment-local limiter. Only the RPC storage target changes; HMAC and policies are shared. */
+export function createAgencyDeploymentDistributedRateLimiter(
+  options: { keySource?: DistributedRateLimitKeySource; storage?: DistributedRateLimitStorage } = {},
+): DistributedRateLimiter {
+  return new DistributedRateLimiter({
+    keySource: options.keySource ?? createDeploymentDistributedRateLimitKeySource(),
+    storage: options.storage ?? new CentralRegistryDistributedRateLimitStorage({
+      getDatabase: () => {
+        // Lazy configuration lookup keeps construction safe while all checks fail closed when absent.
+        return getAgencyDeploymentDatabaseConfig();
+      },
+      rpcName: 'consume_deployment_rate_limit',
+    }),
   });
 }

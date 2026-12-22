@@ -26,23 +26,18 @@
 import 'server-only';
 
 import {
-  getCentralRegistryDatabaseConfig,
+  getAgencyDeploymentDatabaseConfig,
+  getAgencyDeploymentTenantConfig,
   getSessionSigningConfig,
+  AgencyDeploymentConfigurationError,
+  type AgencyDeploymentTenantConfig,
 } from '../env.ts';
-import { createDeploymentTenantDatabaseCredentialKeySource } from '../security/tenant-database-credential-key-source.ts';
 import {
-  createCentralRegistryDistributedRateLimiter,
+  createAgencyDeploymentDistributedRateLimiter,
   type IDistributedRateLimiter,
 } from '../security/distributed-rate-limiter.ts';
-import { CentralRegistryTenantRepository } from '../../modules/tenant/central-registry-tenant-repository.ts';
-import {
-  CentralRegistryTenantCredentialResolver,
-  createCentralRegistryTenantCredentialResolver,
-} from '../../modules/tenant/central-registry-tenant-credential-resolver.ts';
-import {
-  SupabaseTenantConnectionFactory,
-  createSupabaseTenantConnectionFactory,
-} from '../../modules/tenant/supabase-tenant-connection-factory.ts';
+import { DeploymentPinnedConnectionFactory } from '../../modules/tenant/deployment-pinned-connection-factory.ts';
+import { DeploymentPinnedTenantResolver } from '../../modules/tenant/deployment-pinned-tenant-resolver.ts';
 import {
   SupabaseTenantConversationStore,
   TenantConversationIdempotencyManager,
@@ -55,9 +50,8 @@ import {
   TenantLeadConsentService,
   SupabaseTenantLeadConsentRepository,
 } from '../../modules/tenant/tenant-lead-consent-service.ts';
-import { RegistryTenantResolver } from '../../modules/tenant/registry-tenant-resolver.ts';
 import {
-  createCentralRegistryAgencyMessageQuotaRepository,
+  createAgencyDeploymentMessageQuotaRepository,
   type IAgencyMessageQuotaRepository,
 } from '../../modules/tenant/central-registry-agency-message-quota.ts';
 import { GeminiProvider } from '../../providers/ai/gemini-provider.ts';
@@ -68,7 +62,7 @@ import { TenantPropertyService } from '../../modules/properties/tenant-property-
 import { TenantLeadService } from '../../modules/leads/tenant-lead-service.ts';
 import { TenantAppointmentService } from '../../modules/appointments/tenant-appointment-service.ts';
 import { SupabaseTenantAgencySettingsRepository } from '../../modules/tenant/agency-settings-repository.ts';
-import type { ITenantConnectionFactory, ITenantDatabaseClient, TenantContext } from '../../types/tenant.ts';
+import type { ITenantConnectionFactory, ITenantDatabaseClient, ITenantResolver, TenantContext } from '../../types/tenant.ts';
 import type {
   IPropertyService,
   ILeadService,
@@ -87,62 +81,54 @@ import type { ToolExecutorServices } from '../../modules/chat/tool-executor.ts';
  * No tenant-scoped state is held here. Create once per process.
  */
 export interface ProductionInfrastructure {
-  /** Central Registry read-only repository for tenant record lookup. */
-  registry: CentralRegistryTenantRepository;
-  /** Resolves encrypted tenant database credentials from the Central Registry vault. */
-  credentialResolver: CentralRegistryTenantCredentialResolver;
-  /** Constructs a fresh, scoped tenant database client per resolved tenant context. */
-  connectionFactory: SupabaseTenantConnectionFactory;
+  /** Constructs fresh scoped clients for this deployment's one configured database. */
+  connectionFactory: ITenantConnectionFactory;
   /** Active platform-wide AI provider (Google Gemini). */
   aiProvider: IAIProvider;
   /** Platform-wide Gemini AI provider. */
   geminiProvider?: GeminiProvider;
-  /** Distributed rate limiter backed by Central Registry RPC storage. */
+  /** Distributed rate limiter backed by this deployment's Agency database RPC. */
   rateLimiter: IDistributedRateLimiter;
-  /** Idempotent monthly message quota reservation repository. */
+  /** Idempotent monthly quota repository backed by this deployment's Agency database RPC. */
   quotaRepository: IAgencyMessageQuotaRepository;
   /**
    * Process-local per-conversation turn serialization.
    * Process-global by design; shared safely across requests.
    */
   turnMutex: TurnMutex;
-  /** Resolves a TenantContext from an embed token and request origin. */
-  tenantResolver: RegistryTenantResolver;
+  /** Resolves requests only to this deployment's pinned agency. */
+  tenantResolver: ITenantResolver;
 }
 
 /**
  * Constructs all stateless production infrastructure.
  *
- * Calls `getCentralRegistryDatabaseConfig()` eagerly to fail fast if required
- * environment variables are missing or malformed.
+ * Validates deployment-pinned agency and database configuration eagerly.
  *
  * Safe to call once at module or cold-start time and reuse the result.
  */
 export function createProductionInfrastructure(options?: {
   aiProvider?: IAIProvider;
   geminiProvider?: GeminiProvider;
+  deploymentConfig?: AgencyDeploymentTenantConfig;
 }): ProductionInfrastructure {
-  // Eagerly validate required Central Registry config; throws if missing.
-  getCentralRegistryDatabaseConfig();
-
-  // Tenant database credential key source (reads TENANT_DB_CREDENTIAL_KEYRING).
-  const tenantDbKeySource = createDeploymentTenantDatabaseCredentialKeySource();
-
-  // Central Registry tenant record repository (stateless; uses getCentralRegistryDatabaseConfig lazily).
-  const registry = new CentralRegistryTenantRepository();
-
-  // Credential resolver: decrypts Supabase service-role key from vault records.
-  const credentialResolver = createCentralRegistryTenantCredentialResolver(
-    registry,
-    { keySource: tenantDbKeySource },
+  let deploymentConfig: AgencyDeploymentTenantConfig;
+  let databaseConfig: ReturnType<typeof getAgencyDeploymentDatabaseConfig>;
+  try {
+    deploymentConfig = options?.deploymentConfig ?? getAgencyDeploymentTenantConfig();
+    databaseConfig = getAgencyDeploymentDatabaseConfig();
+  } catch (error: unknown) {
+    const category = error instanceof AgencyDeploymentConfigurationError
+      ? error.category
+      : 'invalid_configuration';
+    console.error('agency_deployment_configuration_failure', { category });
+    throw new Error('Agency deployment configuration is unavailable.');
+  }
+  const connectionFactory = new DeploymentPinnedConnectionFactory(
+    deploymentConfig.agencyId,
+    databaseConfig,
   );
-
-  // Connection factory: composes registry + credentials to produce a fresh
-  // scoped database client per tenant context (no caching).
-  const connectionFactory = createSupabaseTenantConnectionFactory(
-    registry,
-    credentialResolver,
-  );
+  const tenantResolver = new DeploymentPinnedTenantResolver(deploymentConfig);
 
   // Active AI provider: Google Gemini is instantiated directly as the exclusive production AI provider.
   // Options allow injecting test doubles/stubs.
@@ -162,21 +148,16 @@ export function createProductionInfrastructure(options?: {
     geminiProvider = new GeminiProvider();
     aiProvider = geminiProvider;
   }
-  // Distributed rate limiter backed by Central Registry RPC.
-  const rateLimiter = createCentralRegistryDistributedRateLimiter();
+  // Atomic counters live in the deployment's dedicated Agency database.
+  const rateLimiter = createAgencyDeploymentDistributedRateLimiter();
 
-  // Monthly message quota reservation repository.
-  const quotaRepository = createCentralRegistryAgencyMessageQuotaRepository();
+  // Monthly quota reservations live beside this deployment's agency data.
+  const quotaRepository = createAgencyDeploymentMessageQuotaRepository();
 
   // Process-local per-conversation turn serialization mutex.
   const turnMutex = new TurnMutex();
 
-  // Registry-backed tenant resolver.
-  const tenantResolver = new RegistryTenantResolver({ repository: registry });
-
   return {
-    registry,
-    credentialResolver,
     connectionFactory,
     aiProvider,
     ...(geminiProvider ? { geminiProvider } : {}),
@@ -244,14 +225,14 @@ export function createProductionToolServices(
  * Constructs per-request production services for a single tenant request.
  *
  * Calls `connectionFactory.getDatabaseClient(context)` to obtain a fresh
- * scoped tenant database client. This re-validates registry and credentials
- * on every call — no caching across requests.
+ * scoped tenant database client for the deployment-pinned agency. No client
+ * or credential is cached across requests.
  *
  * If `toolDeps` are not supplied, concrete production services are constructed
  * using `createProductionToolServices(dbClient)`. Callers may supply partial
  * or complete overrides for testing or stubbing.
  *
- * @param context  - Trusted TenantContext resolved server-side from registry.
+ * @param context  - Trusted TenantContext resolved from deployment configuration.
  * @param infra    - Stateless infrastructure singletons from `createProductionInfrastructure`.
  * @param toolDeps - Optional overrides for tool dependencies.
  */
@@ -261,7 +242,7 @@ export async function createProductionRequestServices(
   toolDeps?: Partial<ProductionToolServiceDependencies>,
 ): Promise<ProductionRequestServices> {
   // 1. Obtain a fresh, request-scoped tenant database client.
-  //    Re-resolves registry + credentials each call. Never reused across requests.
+  //    Reconstructs the deployment-scoped client for each request.
   const dbClient = await infra.connectionFactory.getDatabaseClient(context);
   const agencySettingsRepository = new SupabaseTenantAgencySettingsRepository(dbClient);
 
@@ -343,7 +324,7 @@ let sharedProductionInfrastructure: ProductionInfrastructure | null = null;
 
 /**
  * Returns the process-global ProductionInfrastructure singleton, creating it lazily
- * on first access. Throws if Central Registry configuration is missing from env.
+ * on first access. Throws if deployment tenant or database configuration is invalid.
  */
 export function getProductionInfrastructure(): ProductionInfrastructure {
   if (!sharedProductionInfrastructure) {

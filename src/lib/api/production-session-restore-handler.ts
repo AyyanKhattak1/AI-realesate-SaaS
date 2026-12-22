@@ -101,7 +101,7 @@ export function createProductionSessionRestoreHandler(
         throw new AppError('SERVICE_UNAVAILABLE', 'Production session infrastructure is temporarily unavailable.', 503);
       }
 
-      // 6. Resolve Tenant via RegistryTenantResolver
+      // 6. Resolve only the agency configured for this deployment.
       const tenantResult = await infra.tenantResolver.resolveTenant({
         embedToken,
         origin: canonicalOrigin,

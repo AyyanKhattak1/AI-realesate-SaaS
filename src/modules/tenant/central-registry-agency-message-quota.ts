@@ -1,7 +1,7 @@
-/** Server-only atomic message quota reservation against the Central Registry. */
+/** Server-only atomic message quota reservations through PostgREST RPCs. */
 import 'server-only';
 
-import { getCentralRegistryDatabaseConfig, type CentralRegistryDatabaseConfig } from '../../lib/env.ts';
+import { getAgencyDeploymentDatabaseConfig, getCentralRegistryDatabaseConfig, type CentralRegistryDatabaseConfig } from '../../lib/env.ts';
 import { createSupabaseRestHeaders } from '../../lib/supabase-rest-headers.ts';
 import type { TenantContext } from '../../types/tenant.ts';
 
@@ -25,6 +25,8 @@ export interface IAgencyMessageQuotaRepository {
 
 export interface CentralRegistryAgencyMessageQuotaDependencies {
   getDatabase(): CentralRegistryDatabaseConfig;
+  rpcName?: 'reserve_agency_message_v2' | 'reserve_deployment_message';
+  deploymentLocal?: boolean;
   fetcher?: typeof fetch;
   now?: () => Date;
   timeoutMs?: number;
@@ -80,36 +82,50 @@ function parseUsedCount(value: unknown): string | null {
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[0-9a-f]{64}$/;
 
-/** Calls the migration's atomic function; it does not infer quota from snapshots. */
+/** Calls the configured atomic RPC; it never infers usage from a snapshot. */
 export class CentralRegistryAgencyMessageQuotaRepository implements IAgencyMessageQuotaRepository {
   private readonly fetcher: typeof fetch;
   private readonly now: () => Date;
   private readonly timeoutMs: number;
+  private readonly rpcName: 'reserve_agency_message_v2' | 'reserve_deployment_message';
+  private readonly deploymentLocal: boolean;
 
   constructor(dependencies: CentralRegistryAgencyMessageQuotaDependencies = { getDatabase: getCentralRegistryDatabaseConfig }) {
     this.dependencies = dependencies;
     this.fetcher = dependencies.fetcher ?? fetch;
     this.now = dependencies.now ?? (() => new Date());
     this.timeoutMs = dependencies.timeoutMs ?? RESERVATION_TIMEOUT_MS;
+    this.rpcName = dependencies.rpcName ?? 'reserve_agency_message_v2';
+    this.deploymentLocal = dependencies.deploymentLocal ?? false;
   }
 
   async reserveMessage(context: TenantContext, idempotencyKey: string, requestFingerprint: string): Promise<AgencyMessageQuotaReservation> {
     const agencyId = context?.agency?.id;
     const periodStart = periodStartFor(this.now());
-    if (typeof agencyId !== 'string' || !UUID.test(agencyId) || context.agency.status !== 'active' || !periodStart ||
+    if (typeof agencyId !== 'string' || !UUID.test(agencyId) || !periodStart ||
         typeof idempotencyKey !== 'string' || !UUID_V4.test(idempotencyKey) ||
         typeof requestFingerprint !== 'string' || !FINGERPRINT.test(requestFingerprint)) {
       return { outcome: 'invalid_request' };
     }
+    if (context.agency.status !== 'active' && !this.deploymentLocal) return { outcome: 'invalid_request' };
 
     try {
       const database = this.getDatabase();
       if (!validDatabaseConfig(database)) return { outcome: 'registry_failure' };
-      const url = new URL('/rest/v1/rpc/reserve_agency_message_v2', database.supabaseUrl);
+      const url = new URL(`/rest/v1/rpc/${this.rpcName}`, database.supabaseUrl);
+      const body = this.deploymentLocal
+        ? {
+            p_period_start: periodStart,
+            p_idempotency_key: idempotencyKey,
+            p_request_fingerprint: requestFingerprint,
+            p_monthly_limit: context.agency.monthlyMessageQuota,
+            p_agency_active: context.agency.status === 'active',
+          }
+        : { p_agency_id: agencyId, p_period_start: periodStart, p_idempotency_key: idempotencyKey, p_request_fingerprint: requestFingerprint };
       const response = await this.fetcher(url, {
         method: 'POST',
         headers: createSupabaseRestHeaders(database.serviceRoleKey, { 'content-type': 'application/json', accept: 'application/json' }),
-        body: JSON.stringify({ p_agency_id: agencyId, p_period_start: periodStart, p_idempotency_key: idempotencyKey, p_request_fingerprint: requestFingerprint }),
+        body: JSON.stringify(body),
         cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -124,6 +140,7 @@ export class CentralRegistryAgencyMessageQuotaRepository implements IAgencyMessa
       const row = payload[0] as Record<string, unknown>;
       if (Object.keys(row).sort().join(',') !== 'outcome,reservation_outcome,reservation_period,used_count') return { outcome: 'registry_failure' };
       const { outcome, reservation_outcome: reservationOutcome, reservation_period: reservationPeriodRaw, used_count: usedCountRaw } = row;
+      if (outcome === 'storage_failure') return { outcome: 'registry_failure' };
       if (typeof reservationPeriodRaw !== 'string' || !/^\d{4}-\d{2}-01$/.test(reservationPeriodRaw)) {
         if (outcome === 'conflict' || outcome === 'inactive_agency' || outcome === 'invalid_request') return { outcome };
         return { outcome: 'registry_failure' };
@@ -155,4 +172,13 @@ export class CentralRegistryAgencyMessageQuotaRepository implements IAgencyMessa
 /** Default server-side composition, with no cached client or registry snapshot. */
 export function createCentralRegistryAgencyMessageQuotaRepository(): CentralRegistryAgencyMessageQuotaRepository {
   return new CentralRegistryAgencyMessageQuotaRepository({ getDatabase: getCentralRegistryDatabaseConfig });
+}
+
+/** Deployment-local quota storage using the same strict response validator and reservation contract. */
+export function createAgencyDeploymentMessageQuotaRepository(): CentralRegistryAgencyMessageQuotaRepository {
+  return new CentralRegistryAgencyMessageQuotaRepository({
+    getDatabase: getAgencyDeploymentDatabaseConfig,
+    rpcName: 'reserve_deployment_message',
+    deploymentLocal: true,
+  });
 }

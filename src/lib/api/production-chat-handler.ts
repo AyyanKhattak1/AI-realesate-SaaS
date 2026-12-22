@@ -10,7 +10,7 @@
  * 3. Mandatory header enforcement (X-Session-Token, Idempotency-Key as UUIDv4).
  * 4. Bounded JSON reading (64 KB cap via readBoundedJson).
  * 5. Request body schema validation (chatApiBodySchema: embedToken, message, selectedViewingSlotId).
- * 6. Server-side tenant resolution via RegistryTenantResolver.
+ * 6. Deployment-pinned server-side tenant resolution.
  * 7. Verified domain authorization (OriginValidator against context.agency.verifiedDomains).
  * 8. Cryptographic HMAC session token verification (verifySessionToken against context.agency.id).
  * 9. Distributed rate limiting (IP, Tenant RPM, Session RPM via IDistributedRateLimiter).

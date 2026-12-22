@@ -168,6 +168,28 @@ const serverEnvSchema = z.object({
   // Central Registry Supabase Service Role Key for server-side PostgREST operations
   // (e.g. durable OAuth state transactions). Never exposed to browser clients or Supabase Auth.
   CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
+  // Deployment-local enforcement database credentials. Server-only; this is
+  // the dedicated agency database that hosts atomic rate-limit/quota RPCs.
+  AGENCY_DEPLOYMENT_SUPABASE_URL: z.string().trim().url().refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password &&
+        url.pathname === '/' && !url.search && !url.hash &&
+        /^[a-z0-9]{20}\.supabase\.co$/.test(url.hostname);
+    } catch { return false; }
+  }, 'AGENCY_DEPLOYMENT_SUPABASE_URL must be a valid HTTPS Supabase project URL').optional(),
+  AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(1).optional(),
+  // Deployment-pinned tenant identity and policy. These values are server-only;
+  // the embed token is a public routing identifier, never a database credential.
+  AGENCY_DEPLOYMENT_AGENCY_ID: z.string().uuid().optional(),
+  AGENCY_DEPLOYMENT_EMBED_TOKEN: z.string().trim().min(8).max(128).optional(),
+  AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON: z.string().min(1).optional(),
+  AGENCY_DEPLOYMENT_STATUS: z.enum(['active', 'suspended', 'revoked', 'pending_setup']).optional(),
+  AGENCY_DEPLOYMENT_RATE_LIMIT_RPM: z.string().regex(/^[1-9][0-9]{0,6}$/).transform(Number).refine((value) => value <= 1_000_000).optional(),
+  AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA: z.string().regex(/^(0|[1-9][0-9]{0,8})$/).transform(Number).optional(),
+  AGENCY_DEPLOYMENT_SLUG: z.string().trim().min(1).max(120).optional(),
+  AGENCY_DEPLOYMENT_NAME: z.string().trim().min(1).max(255).optional(),
+  AGENCY_DEPLOYMENT_TIMEZONE: z.string().trim().min(1).max(100).optional(),
   UQABAI_OPERATOR_USER_IDS: z.string().optional(),
 
   // Fixed Demo Agency PostgREST credentials. These remain server-only and are
@@ -280,6 +302,75 @@ export interface CentralRegistryDatabaseConfig {
   serviceRoleKey: string;
 }
 
+export type AgencyDeploymentConfigurationFailureCategory = 'missing_configuration' | 'invalid_configuration';
+
+export class AgencyDeploymentConfigurationError extends Error {
+  readonly category: AgencyDeploymentConfigurationFailureCategory;
+
+  constructor(category: AgencyDeploymentConfigurationFailureCategory) {
+    super('Agency deployment configuration is unavailable or invalid.');
+    this.name = 'AgencyDeploymentConfigurationError';
+    this.category = category;
+  }
+}
+
+export interface AgencyDeploymentDatabaseConfig {
+  supabaseUrl: string;
+  serviceRoleKey: string;
+}
+
+export interface AgencyDeploymentTenantConfig {
+  agencyId: string;
+  embedToken: string;
+  verifiedDomains: string[];
+  status: 'active' | 'suspended' | 'revoked' | 'pending_setup';
+  rateLimitRpm: number;
+  monthlyMessageQuota: number;
+  slug: string;
+  name: string;
+  timezone: string;
+}
+
+/** Reads only validated, server-side values that pin this deployment to one agency. */
+export function getAgencyDeploymentTenantConfig(env?: ServerEnv): AgencyDeploymentTenantConfig {
+  const currentEnv = env ?? getServerEnv();
+  const agencyId = currentEnv.AGENCY_DEPLOYMENT_AGENCY_ID;
+  const embedToken = currentEnv.AGENCY_DEPLOYMENT_EMBED_TOKEN;
+  const domainsJson = currentEnv.AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON;
+  const status = currentEnv.AGENCY_DEPLOYMENT_STATUS;
+  const rateLimitRpm = currentEnv.AGENCY_DEPLOYMENT_RATE_LIMIT_RPM;
+  const monthlyMessageQuota = currentEnv.AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA;
+  const slug = currentEnv.AGENCY_DEPLOYMENT_SLUG;
+  const name = currentEnv.AGENCY_DEPLOYMENT_NAME;
+  const timezone = currentEnv.AGENCY_DEPLOYMENT_TIMEZONE;
+  if (!agencyId || !embedToken || !domainsJson || !status || !rateLimitRpm ||
+      monthlyMessageQuota === undefined || !slug || !name || !timezone) {
+    throw new AgencyDeploymentConfigurationError('missing_configuration');
+  }
+  let domains: unknown;
+  try { domains = JSON.parse(domainsJson) as unknown; }
+  catch { throw new AgencyDeploymentConfigurationError('invalid_configuration'); }
+  if (!Array.isArray(domains) || domains.length < 1 || domains.length > 100 ||
+      domains.some((domain) => typeof domain !== 'string' || domain.length > 253 ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain))) {
+    throw new AgencyDeploymentConfigurationError('invalid_configuration');
+  }
+  if (timezone !== 'UTC' && !Intl.supportedValuesOf('timeZone').includes(timezone)) {
+    throw new AgencyDeploymentConfigurationError('invalid_configuration');
+  }
+  return {
+    agencyId: agencyId.toLowerCase(),
+    embedToken,
+    verifiedDomains: [...domains] as string[],
+    status,
+    rateLimitRpm,
+    monthlyMessageQuota,
+    slug,
+    name,
+    timezone,
+  };
+}
+
 /**
  * Resolves server-only Central Registry PostgREST database configuration.
  *
@@ -319,6 +410,25 @@ export function getCentralRegistryDatabaseConfig(env?: ServerEnv): CentralRegist
     supabaseUrl: parsedUrl.origin,
     serviceRoleKey: serviceRoleKey.trim(),
   };
+}
+
+/** Resolves the server-only database used by this deployment's enforcement RPCs. */
+export function getAgencyDeploymentDatabaseConfig(env?: ServerEnv): AgencyDeploymentDatabaseConfig {
+  const currentEnv = env ?? getServerEnv();
+  const supabaseUrl = currentEnv.AGENCY_DEPLOYMENT_SUPABASE_URL;
+  const serviceRoleKey = currentEnv.AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey?.trim()) {
+    throw new AgencyDeploymentConfigurationError('missing_configuration');
+  }
+  let parsedUrl: URL;
+  try { parsedUrl = new URL(supabaseUrl); }
+  catch { throw new AgencyDeploymentConfigurationError('invalid_configuration'); }
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password || parsedUrl.port ||
+      parsedUrl.pathname !== '/' || parsedUrl.search || parsedUrl.hash ||
+      !/^[a-z0-9]{20}\.supabase\.co$/.test(parsedUrl.hostname)) {
+    throw new AgencyDeploymentConfigurationError('invalid_configuration');
+  }
+  return { supabaseUrl: parsedUrl.origin, serviceRoleKey: serviceRoleKey.trim() };
 }
 
 /** Resolves server-only Central Registry Auth configuration; no service-role key is used. */

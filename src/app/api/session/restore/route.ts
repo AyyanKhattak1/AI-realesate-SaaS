@@ -1,4 +1,4 @@
-/** Production restoration remains fail-closed until tenant routing and storage are activated. */
+/** Production restoration resolves only this deployment's configured agency. */
 import { createProductionSessionRestoreHandler } from '../../../../lib/api/production-session-restore-handler.ts';
 import { handleCorsPreflight } from '../../../../lib/security/cors.ts';
 

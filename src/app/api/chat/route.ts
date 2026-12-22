@@ -4,10 +4,8 @@
  * POST /api/chat
  * OPTIONS /api/chat (preflight)
  *
- * PRODUCTION SECURITY INVARIANT:
- * Uses DeferredTenantResolver as the production resolver, which unconditionally
- * fails closed with HTTP 503 SERVICE_UNAVAILABLE until persistent Central Tenant
- * Registry infrastructure is provisioned.
+ * Tenant token and origin resolution is pinned to this deployment's validated
+ * server-side agency configuration; no Central Registry lookup is performed.
  *
  * No in-memory rate limiters, conversation stores, idempotency managers, or
  * mock AI providers are instantiated in production.

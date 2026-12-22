@@ -1,0 +1,54 @@
+name: Agency enforcement PostgreSQL integration
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'supabase/migrations/20261221000000_agency_deployment_enforcement.sql'
+      - 'scripts/test-agency-enforcement-postgres.ts'
+      - '.github/workflows/agency-enforcement-postgres.yml'
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261221000000_agency_deployment_enforcement.sql'
+      - 'scripts/test-agency-enforcement-postgres.ts'
+      - '.github/workflows/agency-enforcement-postgres.yml'
+
+jobs:
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: enforcement_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d enforcement_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      AGENCY_ENFORCEMENT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/enforcement_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Create local Supabase-compatible roles
+        run: |
+          psql "$AGENCY_ENFORCEMENT_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE ROLE service_role NOLOGIN;
+          SQL
+      - name: Apply migration to fresh local database
+        run: psql "$AGENCY_ENFORCEMENT_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261221000000_agency_deployment_enforcement.sql
+      - name: Run PostgreSQL concurrency, retention, and permission tests
+        run: node --no-warnings --experimental-loader ./scripts/server-only-test-loader.mjs scripts/test-agency-enforcement-postgres.ts

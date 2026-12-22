@@ -1,5 +1,7 @@
 # Database Architecture & Schema Specification — UqabAI Real Estate AI Assistant
 
+> **Current production runtime:** each independently deployed agency instance connects directly to its own configured Supabase project. The Central Registry schema described in this document is retained for legacy/platform administration and is not used for production tenant resolution, credential lookup, embed policy, rate limits, or quota RPCs. Deployment identity, verified domains, status, and limits come from server-only configuration; visitor inputs cannot override them.
+
 ## 1. Architectural Model: Dedicated Database Per Agency
 
 UqabAI operates on a **Single Codebase, Dedicated Database** model. Every real estate agency onboarded receives its own completely independent Supabase project and PostgreSQL database.

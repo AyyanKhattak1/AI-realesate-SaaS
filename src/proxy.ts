@@ -1,10 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { CentralRegistryTenantRepository } from './modules/tenant/central-registry-tenant-repository.ts';
-import { RegistryTenantResolver } from './modules/tenant/registry-tenant-resolver.ts';
+import { createDeploymentPinnedTenantResolver } from './modules/tenant/deployment-pinned-tenant-resolver.ts';
+import { getAgencyDeploymentDatabaseConfig } from './lib/env.ts';
 import { embedTokenSchema } from './lib/validation/api.ts';
 import { createEmbedPolicyDeniedResponse, evaluateEmbedPolicy, logEmbedPolicyDiagnostic } from './lib/security/embed-policy-gate.ts';
-
-const resolver = new RegistryTenantResolver({ repository: new CentralRegistryTenantRepository() });
 
 /** Apply a token-specific framing policy before the hosted widget document renders. */
 export async function proxy(request: NextRequest): Promise<Response> {
@@ -16,6 +14,16 @@ export async function proxy(request: NextRequest): Promise<Response> {
   const token = embedTokenSchema.safeParse(rawToken);
   if (!token.success) return createEmbedPolicyDeniedResponse(404);
 
+  // Next Proxy runs separately from route rendering; construct a small resolver
+  // from validated deployment config per invocation and perform no Registry I/O.
+  let resolver;
+  try {
+    getAgencyDeploymentDatabaseConfig();
+    resolver = createDeploymentPinnedTenantResolver();
+  } catch {
+    logEmbedPolicyDiagnostic({ correlationId: 'invalid-config', reason: 'deployment_configuration_invalid' });
+    return createEmbedPolicyDeniedResponse(503);
+  }
   const decision = await evaluateEmbedPolicy(token.data, resolver, logEmbedPolicyDiagnostic);
   if (!decision.allowed) return createEmbedPolicyDeniedResponse(decision.status);
 

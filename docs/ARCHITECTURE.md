@@ -1,6 +1,8 @@
 # UqabAI — Real Estate AI Assistant
 
-> A multi-tenant conversational AI platform for real estate agencies, designed to turn website visitors into qualified leads through property discovery, intelligent conversations, and agency-specific workflows.
+> A reusable conversational AI application deployed independently for each real estate agency.
+
+> **Current production model:** each deployment is pinned to exactly one agency by server-only configuration and connects directly to that deployment's dedicated Supabase database. Production request resolution and embed CSP do not call the Central Registry. Registry schema and resolver sections below describe retained legacy/platform components and test abstractions; they are not part of the production request path.
 
 ## 1. Project Overview
 
@@ -14,7 +16,7 @@ The assistant helps prospective buyers and renters discover properties, ask ques
 - Help agencies capture and qualify potential leads.
 - Keep each agency's data and configuration isolated.
 - Prevent AI-generated property claims that are not supported by actual listing data.
-- Provide a reusable platform that can support multiple agencies from one application codebase.
+- Provide a reusable codebase that can be deployed independently for each agency.
 - Allow integrations and automation workflows to evolve independently of the core application.
 
 ## 2. Product Features
@@ -44,11 +46,10 @@ The assistant helps prospective buyers and renters discover properties, ask ques
 - Hosted embeddable assistant experience.
 - Agency information and branding components.
 
-### Platform capabilities
+### Deployment capabilities
 
-- Central tenant registry.
-- Server-side tenant resolution.
-- Dedicated database connections.
+- Deployment-pinned server-side tenant resolution.
+- One dedicated database connection per deployment.
 - Configurable AI provider abstractions.
 - Rate-limiting and quota infrastructure.
 - Modular integration interfaces.
@@ -58,37 +59,31 @@ The assistant helps prospective buyers and renters discover properties, ask ques
 
 ## 3. High-Level Architecture
 
-The platform follows a **shared application, dedicated database per agency** architecture.
+The product follows a **shared codebase, independent deployment and database per agency** architecture.
 
-Each agency uses the same application codebase, but its business data is stored in its own Supabase PostgreSQL environment.
+Each agency deployment is configured for one agency and one Supabase PostgreSQL project. A request cannot select another deployment or agency.
 
 ```mermaid
 flowchart TB
     V["Visitor on Agency Website"]
     W["Embeddable UqabAI Widget"]
-    APP["Next.js Application on Vercel"]
-    REG["Central Tenant Registry"]
+    APP["Agency-specific Next.js Deployment"]
+    CFG["Server-only pinned configuration"]
     RES["Tenant Resolution and Security"]
     AI["AI Conversation Engine"]
     EVID["Property Evidence and Validation"]
-    DB1[("Agency A Database")]
-    DB2[("Agency B Database")]
-    DBN[("Agency N Database")]
+    DB1[("This Deployment's Agency Database")]
     INT["Integration and Notification Layer"]
     N8N["External Automation Workflows"]
 
     V --> W
     W -->|"HTTPS requests"| APP
     APP --> RES
-    RES <--> REG
+    RES --> CFG
     RES --> AI
     AI --> EVID
-    EVID -->|"Tenant-scoped access"| DB1
-    EVID -->|"Tenant-scoped access"| DB2
-    EVID -->|"Tenant-scoped access"| DBN
+    EVID -->|"Deployment-scoped access"| DB1
     DB1 --> INT
-    DB2 --> INT
-    DBN --> INT
     INT --> N8N
 ```
 
@@ -98,47 +93,45 @@ flowchart TB
 |---|---|
 | Widget | Visitor-facing chat and property experiences |
 | Application | HTTP routes, application orchestration, and server-side execution |
-| Tenant registry | Agency resolution, routing metadata, and credential references |
+| Deployment configuration | One agency identity, public embed identifier, allowed domains, status, and trusted limits |
 | AI engine | Conversation processing, model interaction, and tool execution |
 | Evidence layer | Validation and projection of property information |
 | Agency databases | Agency-specific listings, leads, conversations, and operational data |
 | Integration layer | External notifications, automation, and provider connections |
 
-## 4. Multi-Tenant Architecture
+## 4. Agency Deployment Isolation
 
-### Shared application, isolated data
+### Reusable code, isolated deployments
 
-The application is deployed as a shared service. Each agency is assigned a dedicated Supabase database.
+The codebase is reused, but each production deployment is pinned to one agency and that agency's dedicated Supabase database.
 
 This design separates application reuse from business-data isolation.
 
 ```mermaid
 flowchart TD
-    APP["Shared Next.js Application"]
-    REG[("Central Registry")]
-    APP <--> REG
-    REG --> A["Agency A Routing"]
-    REG --> B["Agency B Routing"]
-    REG --> C["Agency N Routing"]
-    A --> DB_A[("Agency A Database")]
-    B --> DB_B[("Agency B Database")]
-    C --> DB_C[("Agency N Database")]
+    CODE["Reusable codebase"]
+    DEP_A["Agency A deployment + config"]
+    CODE --> DEP_A
+    DEP_A --> DB_A[("Agency A Database")]
+    CODE --> DEP_B["Agency B deployment + config"]
+    DEP_B --> DB_B[("Agency B Database")]
 ```
 
-### Central tenant registry
+### Deployment-pinned tenant configuration
 
-The registry is the authoritative source for tenant routing and platform-level information.
+The production runtime reads validated server-only configuration for its one agency.
 
-It supports:
+It contains:
 
-- Agency identity and activation state.
-- Public embed-token lookup.
-- Verified website domains.
-- Tenant database routing.
-- Quota and rate-limit infrastructure.
-- References to encrypted tenant credentials.
+- Agency UUID and display identity.
+- One public embed token identifier.
+- Explicit verified website domains and active status.
+- Trusted rate limit and monthly quota values.
+- The deployment's Supabase project URL and service-role key in server-only variables.
 
-The registry is separate from agency business databases. It is not intended to hold agency property catalogs, leads, or conversations.
+Visitors cannot override any of these values. Production session, chat, lead, origin-assertion, and embed-policy paths do not call the Central Registry or its credential resolver. Atomic rate-limit and quota RPCs run in the agency deployment database.
+
+The pinned configuration contract uses `AGENCY_DEPLOYMENT_AGENCY_ID`, `AGENCY_DEPLOYMENT_EMBED_TOKEN`, `AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON`, `AGENCY_DEPLOYMENT_STATUS`, `AGENCY_DEPLOYMENT_RATE_LIMIT_RPM`, `AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA`, `AGENCY_DEPLOYMENT_SLUG`, `AGENCY_DEPLOYMENT_NAME`, and `AGENCY_DEPLOYMENT_TIMEZONE`. The database connection remains in server-only `AGENCY_DEPLOYMENT_SUPABASE_URL` and `AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY`. Existing `APP_URL`, `SESSION_ACTIVE_KID`, `SESSION_SIGNING_KEYS`, and `DISTRIBUTED_RATE_LIMIT_HMAC_KEY` continue to support origin assertions, session signing, and pseudonymous rate-limit buckets.
 
 ### Dedicated agency databases
 
@@ -162,19 +155,19 @@ sequenceDiagram
     participant Visitor
     participant Widget
     participant App as Next.js Backend
-    participant Registry as Central Registry
+    participant Config as Deployment configuration
     participant AgencyDB as Agency Database
     participant AI as AI Engine
 
     Visitor->>Widget: Open assistant
     Widget->>App: Initialize with embed token and Origin
-    App->>Registry: Resolve tenant and verify domain
-    Registry-->>App: Authorized tenant context
+    App->>Config: Match pinned public token and verify origin
+    Config-->>App: Pinned agency context
     App-->>Widget: Session initialization
 
     Visitor->>Widget: Ask a property question
     Widget->>App: Send message and session
-    App->>Registry: Validate tenant resolution
+    App->>Config: Validate the same pinned token and origin
     App->>AgencyDB: Retrieve scoped property and conversation data
     AgencyDB-->>App: Agency-specific data
     App->>AI: Process conversation with validated evidence
@@ -186,10 +179,10 @@ sequenceDiagram
 ### Tenant resolution principles
 
 1. The widget supplies its public embed identifier and request origin.
-2. The backend validates the request and resolves the agency through the central registry.
-3. The registry verifies that the agency is active and that the origin is authorized.
+2. The backend matches the token to this deployment's configured public identifier.
+3. Server-only configuration supplies agency identity, active status, trusted limits, and verified domains.
 4. The backend establishes a server-owned tenant context.
-5. Application services receive that context and use the corresponding agency database.
+5. Application services receive that context and use only the deployment's configured agency database.
 6. Invalid or unresolved tenant requests fail closed.
 
 The public embed token is an identifier, not an administrative credential. It does not grant access to database credentials or agency administration.

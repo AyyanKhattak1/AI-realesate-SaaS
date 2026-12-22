@@ -127,7 +127,7 @@ export function createProductionLeadContactHandler(
         throw new AppError('SERVICE_UNAVAILABLE', 'Rate limiting service unavailable.', 503);
       }
 
-      // 7. Resolve Tenant via RegistryTenantResolver
+      // 7. Resolve only the agency configured for this deployment.
       const tenantResult = await infra.tenantResolver.resolveTenant({
         embedToken,
         origin: canonicalOrigin,

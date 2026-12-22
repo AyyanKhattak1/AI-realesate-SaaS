@@ -934,8 +934,6 @@ void (async () => {
     };
 
     const infra: ProductionInfrastructure = {
-      registry,
-      credentialResolver,
       connectionFactory,
       aiProvider,
       rateLimiter: createCentralRegistryDistributedRateLimiter(),

@@ -25,6 +25,17 @@ const VALID_HEX_KEY = 'a'.repeat(64); // 32 bytes, valid CSRNG-like placeholder 
 process.env['CENTRAL_REGISTRY_SUPABASE_URL'] = 'https://registry.supabase.co';
 process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'] =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.test';
+process.env['AGENCY_DEPLOYMENT_SUPABASE_URL'] = 'https://abcdefghijklmnopqrst.supabase.co';
+process.env['AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY'] = 'deployment-service-role-key-test-only';
+process.env['AGENCY_DEPLOYMENT_AGENCY_ID'] = '512c232b-82c6-4717-bb10-151ce552f3ee';
+process.env['AGENCY_DEPLOYMENT_EMBED_TOKEN'] = 'agency-a-public-embed-token';
+process.env['AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON'] = '["agency-a.example.com"]';
+process.env['AGENCY_DEPLOYMENT_STATUS'] = 'active';
+process.env['AGENCY_DEPLOYMENT_RATE_LIMIT_RPM'] = '60';
+process.env['AGENCY_DEPLOYMENT_MONTHLY_MESSAGE_QUOTA'] = '1000';
+process.env['AGENCY_DEPLOYMENT_SLUG'] = 'agency-a';
+process.env['AGENCY_DEPLOYMENT_NAME'] = 'Agency A';
+process.env['AGENCY_DEPLOYMENT_TIMEZONE'] = 'Europe/London';
 process.env['PLATFORM_AI_CREDENTIAL_KEYRING'] = JSON.stringify({ '1': VALID_HEX_KEY });
 process.env['PLATFORM_AI_CREDENTIAL_ACTIVE_KID'] = '1';
 process.env['TENANT_DB_CREDENTIAL_KEYRING'] = JSON.stringify({ '1': VALID_HEX_KEY });
@@ -312,13 +323,11 @@ void (async () => {
   // -------------------------------------------------------------------------
   console.log('\n── createProductionInfrastructure ──');
 
-  await test('creates all required infrastructure fields', async () => {
+  await test('creates production infrastructure without Central Registry objects', async () => {
     const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
     resetEnvCacheForTesting();
     const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
     const infra = createProductionInfrastructure();
-    assert.ok(infra.registry, 'registry');
-    assert.ok(infra.credentialResolver, 'credentialResolver');
     assert.ok(infra.connectionFactory, 'connectionFactory');
     assert.ok(infra.aiProvider, 'aiProvider');
     assert.ok(infra.geminiProvider, 'geminiProvider');
@@ -326,6 +335,14 @@ void (async () => {
     assert.ok(infra.quotaRepository, 'quotaRepository');
     assert.ok(infra.turnMutex, 'turnMutex');
     assert.ok(infra.tenantResolver, 'tenantResolver');
+    assert.equal('registry' in infra, false);
+    assert.equal('credentialResolver' in infra, false);
+    const result = await infra.tenantResolver.resolveTenant({
+      embedToken: 'agency-a-public-embed-token',
+      origin: 'https://agency-a.example.com',
+    });
+    assert.equal(result.success, true);
+    if (result.success) assert.equal(result.context.agency.id, '512c232b-82c6-4717-bb10-151ce552f3ee');
   });
 
   await test('successive calls produce distinct instances (no leaked singletons)', async () => {
@@ -334,45 +351,66 @@ void (async () => {
     const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
     const infra1 = createProductionInfrastructure();
     const infra2 = createProductionInfrastructure();
-    assert.notStrictEqual(infra1.registry, infra2.registry, 'registry instances differ');
     assert.notStrictEqual(infra1.turnMutex, infra2.turnMutex, 'turnMutex instances differ');
     assert.notStrictEqual(infra1.connectionFactory, infra2.connectionFactory, 'connectionFactory instances differ');
+    assert.notStrictEqual(infra1.tenantResolver, infra2.tenantResolver, 'tenant resolvers differ');
   });
 
-  await test('fails fast when CENTRAL_REGISTRY_SUPABASE_URL is missing', async () => {
+  await test('does not require Central Registry configuration', async () => {
     const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
-    const saved = process.env['CENTRAL_REGISTRY_SUPABASE_URL'];
+    const savedUrl = process.env['CENTRAL_REGISTRY_SUPABASE_URL'];
+    const savedKey = process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'];
     delete process.env['CENTRAL_REGISTRY_SUPABASE_URL'];
-    resetEnvCacheForTesting();
-    try {
-      const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
-      assert.throws(
-        () => createProductionInfrastructure(),
-        (err: unknown) =>
-          err instanceof Error &&
-          /CENTRAL_REGISTRY_SUPABASE_URL|Invalid server environment/i.test(err.message),
-      );
-    } finally {
-      process.env['CENTRAL_REGISTRY_SUPABASE_URL'] = saved!;
-      resetEnvCacheForTesting();
-    }
-  });
-
-  await test('fails fast when CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY is missing', async () => {
-    const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
-    const saved = process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'];
     delete process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'];
     resetEnvCacheForTesting();
     try {
       const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
-      assert.throws(
-        () => createProductionInfrastructure(),
-        (err: unknown) =>
-          err instanceof Error &&
-          /CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY|Invalid server environment/i.test(err.message),
-      );
+      assert.ok(createProductionInfrastructure());
     } finally {
-      process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'] = saved!;
+      if (savedUrl === undefined) delete process.env['CENTRAL_REGISTRY_SUPABASE_URL'];
+      else process.env['CENTRAL_REGISTRY_SUPABASE_URL'] = savedUrl;
+      if (savedKey === undefined) delete process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'];
+      else process.env['CENTRAL_REGISTRY_SUPABASE_SERVICE_ROLE_KEY'] = savedKey;
+      resetEnvCacheForTesting();
+    }
+  });
+
+  await test('fails closed when deployment-pinned agency configuration is missing', async () => {
+    const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
+    const saved = process.env['AGENCY_DEPLOYMENT_AGENCY_ID'];
+    delete process.env['AGENCY_DEPLOYMENT_AGENCY_ID'];
+    resetEnvCacheForTesting();
+    const originalError = console.error;
+    const diagnostics: unknown[][] = [];
+    console.error = (...args: unknown[]) => { diagnostics.push(args); };
+    try {
+      const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
+      assert.throws(() => createProductionInfrastructure(), /Agency deployment configuration is unavailable/);
+      assert.deepEqual(diagnostics, [['agency_deployment_configuration_failure', { category: 'missing_configuration' }]]);
+    } finally {
+      console.error = originalError;
+      if (saved === undefined) delete process.env['AGENCY_DEPLOYMENT_AGENCY_ID'];
+      else process.env['AGENCY_DEPLOYMENT_AGENCY_ID'] = saved;
+      resetEnvCacheForTesting();
+    }
+  });
+
+  await test('fails closed when deployment-pinned domains are malformed', async () => {
+    const { resetEnvCacheForTesting } = await import('../src/lib/env.ts');
+    const saved = process.env['AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON'];
+    process.env['AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON'] = '{bad-json';
+    resetEnvCacheForTesting();
+    const originalError = console.error;
+    const diagnostics: unknown[][] = [];
+    console.error = (...args: unknown[]) => { diagnostics.push(args); };
+    try {
+      const { createProductionInfrastructure } = await import('../src/lib/runtime/production-runtime.ts');
+      assert.throws(() => createProductionInfrastructure(), /Agency deployment configuration is unavailable/);
+      assert.deepEqual(diagnostics, [['agency_deployment_configuration_failure', { category: 'invalid_configuration' }]]);
+    } finally {
+      console.error = originalError;
+      if (saved === undefined) delete process.env['AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON'];
+      else process.env['AGENCY_DEPLOYMENT_VERIFIED_DOMAINS_JSON'] = saved;
       resetEnvCacheForTesting();
     }
   });
