@@ -150,7 +150,8 @@ void (async () => {
     assert.doesNotMatch(runtime, /CentralRegistryTenantRepository|CentralRegistryTenantCredentialResolver|RegistryTenantResolver|getCentralRegistryDatabaseConfig/);
     assert.doesNotMatch(proxy, /CentralRegistryTenantRepository|RegistryTenantResolver/);
     assert.match(homepage, /getAgencyDeploymentTenantConfig/);
-    assert.match(homepage, /\/embed\/\$\{encodeURIComponent\(deployment\.embedToken\)\}/);
+    assert.match(homepage, /<ChatWidget embedToken=\{deployment\.embedToken\}/);
+    assert.doesNotMatch(homepage, /api\/demo|uqabai-demo-agency|createDemoFetch/);
     assert.doesNotMatch(homepage, /AGENCY_DEPLOYMENT_SUPABASE_SERVICE_ROLE_KEY|serviceRoleKey/);
     for (const file of [
       'src/lib/api/production-session-init-handler.ts',

@@ -1,63 +1,64 @@
-import { selectLiveDemoMode } from './demo-mode.ts';
+import { ChatWidget } from '../components/widget/ChatWidget.tsx';
+import { getAgencyDeploymentTenantConfig, getServerEnv } from '../lib/env.ts';
 import { extractPublicAgencySettings } from '../lib/validation/session.ts';
-import { getAgencyDeploymentDatabaseConfig, getAgencyDeploymentTenantConfig, getServerEnv } from '../lib/env.ts';
-import { getDemoRuntime } from '../modules/demo/demo-runtime.ts';
+import { createProductionInfrastructure } from '../lib/runtime/production-runtime.ts';
+import { SupabaseTenantAgencySettingsRepository } from '../modules/tenant/agency-settings-repository.ts';
+
+import styles from './home.module.css';
 
 export const instant = false;
 
 export default async function Home() {
-  const isProduction = process.env.NODE_ENV === 'production';
-  const demoModeEnabled = process.env.DEMO_MODE_ENABLED === 'true';
-  const liveDemoEnabled = selectLiveDemoMode(process.env.NODE_ENV, demoModeEnabled);
+  try {
+    const deployment = getAgencyDeploymentTenantConfig();
+    const origin = new URL(getServerEnv().APP_URL).origin;
+    const infrastructure = createProductionInfrastructure({ deploymentConfig: deployment });
+    const resolution = await infrastructure.tenantResolver.resolveTenant({ embedToken: deployment.embedToken, origin });
+    if (!resolution.success) throw new Error('deployment_tenant_unavailable');
+    const client = await infrastructure.connectionFactory.getDatabaseClient(resolution.context);
+    const settings = extractPublicAgencySettings(
+      await new SupabaseTenantAgencySettingsRepository(client).getSettings(resolution.context),
+    );
 
-  if (isProduction) {
-    try {
-      const deployment = getAgencyDeploymentTenantConfig();
-      getAgencyDeploymentDatabaseConfig();
-      const appOrigin = new URL(getServerEnv().APP_URL).origin;
-      const embedPath = `/embed/${encodeURIComponent(deployment.embedToken)}`;
-      const assistantUrl = `${appOrigin}${embedPath}`;
-      return (
-        <main className="demo-unavailable">
-          <div style={{ maxWidth: '760px', margin: '4rem auto', padding: '2rem', textAlign: 'center' }}>
-            <h1>{deployment.name}</h1>
-            <p>The assistant on this deployment is configured for this agency only.</p>
-            <p><a href={embedPath}>Open the property assistant</a></p>
-            <section aria-labelledby="installation-heading" style={{ marginTop: '2rem', textAlign: 'left' }}>
-              <h2 id="installation-heading">Install on your website</h2>
-              <p>Add this iframe to a page hosted on one of the verified domains configured for this deployment.</p>
-              <pre style={{ overflowX: 'auto', padding: '1rem', background: '#f5f5f5' }}>
-                <code>{`<iframe title="Property assistant" src="${assistantUrl}" style="position:fixed;right:0;bottom:0;width:360px;height:320px;border:0;z-index:2147482000"></iframe>`}</code>
-              </pre>
-            </section>
-          </div>
-        </main>
-      );
-    } catch {
-      console.error('agency_deployment_home_configuration_invalid');
-      return (
-        <main className="demo-unavailable">
-          <div style={{ maxWidth: '640px', margin: '4rem auto', padding: '2rem', textAlign: 'center' }}>
-            <h1>UqabAI Property Assistant</h1>
-            <p>This deployment is not configured for an agency assistant.</p>
-          </div>
-        </main>
-      );
-    }
-  }
-
-  // Local development and explicit demo mode retain the fictional brand preview.
-  if (!liveDemoEnabled && process.env.NODE_ENV !== 'development') {
     return (
-      <main className="demo-unavailable">
-        The local widget preview is available in development mode only.
+      <main className={styles.site} style={{ '--brand': settings.brand_color ?? '#9b7a42' } as React.CSSProperties}>
+        <header className={styles.nav}>
+          <a className={styles.brand} href="#top">{settings.agency_name}</a>
+          <nav aria-label="Main navigation"><a href="#discover">Discover</a><a href="#about">About</a><a href="#contact">Contact</a></nav>
+          <a className={styles.navCta} href="#discover">Explore homes <span aria-hidden="true">↗</span></a>
+        </header>
+        <section className={styles.hero} id="top">
+          <div className={styles.heroCopy}>
+            <p className={styles.eyebrow}>A more considered way to find home</p>
+            <h1>Find a place<br />to <em>belong.</em></h1>
+            <p className={styles.intro}>Thoughtful guidance, local knowledge, and a property search shaped around you.</p>
+            <a className={styles.primary} href="#discover">Begin your search <span aria-hidden="true">→</span></a>
+            <p className={styles.detail}>Speak with {settings.assistant_name} any time using the assistant below.</p>
+          </div>
+          <div className={styles.heroImage} role="img" aria-label="Sunlit contemporary home framed by a garden">
+            <div className={styles.imageLabel}><span>01 / YOUR NEXT CHAPTER</span><span>Good places feel like yours.</span></div>
+          </div>
+          <div className={styles.heroFoot}><span>PROPERTY, WITH PERSPECTIVE</span><span>Scroll to discover ↓</span></div>
+        </section>
+        <section className={styles.discover} id="discover">
+          <div><p className={styles.eyebrow}>Made around you</p><h2>Let’s find<br /><em>your place.</em></h2></div>
+          <div className={styles.discoverCopy}>
+            <p>Tell us what matters: the right neighbourhood, room to grow, or a shorter journey home. Our property assistant can search the agency’s live catalogue and help you explore what is available.</p>
+            <p className={styles.catalogNote}>Ask the assistant for current listings, availability, and viewing options.</p>
+            <a className={styles.textLink} href="#about">Get to know us <span aria-hidden="true">↗</span></a>
+          </div>
+        </section>
+        <section className={styles.about} id="about">
+          <div className={styles.aboutMark} aria-hidden="true">{settings.agency_name.slice(0, 1)}</div>
+          <div><p className={styles.eyebrow}>A local perspective</p><h2>Home is more than<br />an address.</h2><p>We pair personal attention with clear, grounded advice—so every next step feels right for you.</p></div>
+          <div className={styles.aboutAside}><span>HERE TO HELP</span><strong>{settings.assistant_name}</strong><p>Ask a question or tell us what you’re looking for. The assistant is ready when you are.</p></div>
+        </section>
+        <footer className={styles.footer} id="contact"><a className={styles.brand} href="#top">{settings.agency_name}</a><span>Find your place, at your pace.</span><a href="#top">Back to top ↑</a></footer>
+        <ChatWidget embedToken={deployment.embedToken} brandingMode="server" enableContactCapture />
       </main>
     );
+  } catch {
+    console.error('agency_homepage_configuration_or_settings_unavailable');
+    return <main className={styles.unavailable}><h1>We’re getting things ready.</h1><p>Please try again shortly or contact the agency directly.</p></main>;
   }
-
-  const { WidgetDemo } = await import('./WidgetDemo.tsx');
-  const agencySettings = liveDemoEnabled
-    ? extractPublicAgencySettings(await getDemoRuntime().getAgencySettings())
-    : undefined;
-  return <WidgetDemo live={liveDemoEnabled} agencySettings={agencySettings} />;
 }
