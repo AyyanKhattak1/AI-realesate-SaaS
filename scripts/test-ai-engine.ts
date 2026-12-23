@@ -1275,7 +1275,7 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
 
     const unavailableProvider = {
       providerId: 'diagnostic-test',
-      generateCompletion: async () => { throw Object.assign(new Error('private provider body'), { code: 'UNAVAILABLE', status: 400, model: 'gemini-2.5-flash', diagnostics: { googleCode: 400, googleStatus: 'INVALID_ARGUMENT', errorCategory: 'serialization', conversationMessageCount: 8, functionCallCount: 3, functionResultCount: 2, validationMessage: 'PRIVATE_DIAGNOSTIC_SENTINEL' } }); },
+      generateCompletion: async () => { throw Object.assign(new Error('private provider body'), { code: 'UNAVAILABLE', status: 400, model: 'gemini-2.5-flash', diagnostics: { googleCode: 400, googleStatus: 'INVALID_ARGUMENT', errorCategory: 'serialization', conversationMessageCount: 8, functionCallCount: 3, functionResultCount: 2, validationMessage: 'Invalid function response: function name does not match pending call.' } }); },
     } as never;
     await createAIEngine(unavailableProvider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'test', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
 
@@ -1290,6 +1290,7 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
     const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     assert('unknown provider code maps to PROVIDER_EXCEPTION', events.some((event) => event.safeCode === 'PROVIDER_EXCEPTION'));
     assert('Gemini HTTP and structured error diagnostics are logged safely', events.some((event) => event.safeCode === 'UNAVAILABLE' && event.status === 400 && event.model === 'gemini-2.5-flash' && event.googleCode === 400 && event.googleStatus === 'INVALID_ARGUMENT' && event.errorCategory === 'serialization' && event.functionCallCount === 3));
+    assert('sanitized Gemini validation detail reaches provider diagnostic', events.some((event) => event.detail === 'provider_exception' && event.validationMessage === 'Invalid function response: function name does not match pending call.'));
     assert('unknown tool result code maps to TOOL_FAILED', events.some((event) => event.safeCode === 'TOOL_FAILED'));
     assert('unsafe codes and raw provider diagnostic content are absent from logs', !lines.join('\n').includes(providerSentinel) && !lines.join('\n').includes(toolSentinel) && !lines.join('\n').includes('private provider body') && !lines.join('\n').includes('PRIVATE_DIAGNOSTIC_SENTINEL'));
   } finally {

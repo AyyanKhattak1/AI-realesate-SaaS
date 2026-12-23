@@ -272,12 +272,16 @@ export class AIEngine {
         const googleStatus = typeof providerDiagnostics?.googleStatus === 'string' && allowedGoogleStatuses.includes(providerDiagnostics.googleStatus) ? providerDiagnostics.googleStatus : 'UNKNOWN';
         const errorCategories = ['invalid_argument', 'permission_denied', 'resource_exhausted', 'serialization', 'unknown'];
         const errorCategory = typeof providerDiagnostics?.errorCategory === 'string' && errorCategories.includes(providerDiagnostics.errorCategory) ? providerDiagnostics.errorCategory : 'unknown';
+        const validationMessage = typeof providerDiagnostics?.validationMessage === 'string' && providerDiagnostics.validationMessage.length > 0 && providerDiagnostics.validationMessage.length <= 240
+          ? providerDiagnostics.validationMessage.replace(/[\r\n\t\u0000-\u001f\u007f]/g, ' ').replace(/\s{2,}/g, ' ').trim()
+          : undefined;
         const safeCount = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1000 ? value : null;
         diagnose('provider_exception', {
           safeCode, status, model, googleCode: safeGoogleCode, googleStatus, errorCategory,
           conversationMessageCount: safeCount(providerDiagnostics?.conversationMessageCount),
           functionCallCount: safeCount(providerDiagnostics?.functionCallCount),
           functionResultCount: safeCount(providerDiagnostics?.functionResultCount),
+          ...(validationMessage ? { validationMessage } : {}),
         });
         resolvedResponse = selectFallback('provider_exception');
         break;
