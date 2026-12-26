@@ -313,14 +313,15 @@ export class AIEngine {
         const safeGoogleCode = typeof providerDiagnostics?.googleCode === 'number' && Number.isInteger(providerDiagnostics.googleCode) ? providerDiagnostics.googleCode : null;
         const allowedGoogleStatuses = ['INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED', 'INTERNAL', 'UNAVAILABLE', 'UNKNOWN'];
         const googleStatus = typeof providerDiagnostics?.googleStatus === 'string' && allowedGoogleStatuses.includes(providerDiagnostics.googleStatus) ? providerDiagnostics.googleStatus : 'UNKNOWN';
-        const errorCategories = ['invalid_argument', 'permission_denied', 'resource_exhausted', 'serialization', 'unknown'];
+        const errorCategories = ['invalid_argument', 'permission_denied', 'resource_exhausted', 'serialization', 'service_unavailable', 'rate_limited', 'authentication', 'unknown'];
         const errorCategory = typeof providerDiagnostics?.errorCategory === 'string' && errorCategories.includes(providerDiagnostics.errorCategory) ? providerDiagnostics.errorCategory : 'unknown';
+        const structuredErrorPresent = typeof providerDiagnostics?.structuredErrorPresent === 'boolean' ? providerDiagnostics.structuredErrorPresent : false;
         const validationMessage = typeof providerDiagnostics?.validationMessage === 'string' && providerDiagnostics.validationMessage.length > 0 && providerDiagnostics.validationMessage.length <= 240
           ? providerDiagnostics.validationMessage.replace(/[\r\n\t\u0000-\u001f\u007f]/g, ' ').replace(/\s{2,}/g, ' ').trim()
           : undefined;
         const safeCount = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1000 ? value : null;
         diagnose('provider_exception', {
-          safeCode, status, model, googleCode: safeGoogleCode, googleStatus, errorCategory,
+          safeCode, status, model, googleCode: safeGoogleCode, googleStatus, errorCategory, structuredErrorPresent,
           conversationMessageCount: safeCount(providerDiagnostics?.conversationMessageCount),
           functionCallCount: safeCount(providerDiagnostics?.functionCallCount),
           functionResultCount: safeCount(providerDiagnostics?.functionResultCount),

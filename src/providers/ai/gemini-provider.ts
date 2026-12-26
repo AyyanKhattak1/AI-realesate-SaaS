@@ -68,11 +68,38 @@ export class GeminiProviderError extends Error {
 export interface GeminiHttpDiagnostic {
   googleCode?: number;
   googleStatus?: 'INVALID_ARGUMENT' | 'FAILED_PRECONDITION' | 'PERMISSION_DENIED' | 'RESOURCE_EXHAUSTED' | 'UNAUTHENTICATED' | 'INTERNAL' | 'UNAVAILABLE' | 'UNKNOWN';
-  errorCategory?: 'invalid_argument' | 'permission_denied' | 'resource_exhausted' | 'serialization' | 'unknown';
+  errorCategory?: 'invalid_argument' | 'permission_denied' | 'resource_exhausted' | 'serialization' | 'service_unavailable' | 'rate_limited' | 'authentication' | 'unknown';
+  structuredErrorPresent?: boolean;
   conversationMessageCount?: number;
   functionCallCount?: number;
   functionResultCount?: number;
   validationMessage?: string;
+}
+
+function extractNon400Diagnostic(error: unknown, status: number): Pick<GeminiHttpDiagnostic, 'googleCode' | 'googleStatus' | 'errorCategory' | 'structuredErrorPresent'> {
+  let googleCode: number | undefined;
+  let googleStatus: GeminiHttpDiagnostic['googleStatus'] = 'UNKNOWN';
+  let structuredErrorPresent = false;
+  try {
+    if (error instanceof Error) {
+      const parsed: unknown = JSON.parse(error.message);
+      const root = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { error?: unknown }).error : undefined;
+      if (root && typeof root === 'object' && !Array.isArray(root)) {
+        structuredErrorPresent = true;
+        const record = root as { code?: unknown; status?: unknown };
+        if (typeof record.code === 'number' && Number.isInteger(record.code) && record.code >= 100 && record.code <= 599) googleCode = record.code;
+        const statuses = ['INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED', 'INTERNAL', 'UNAVAILABLE'];
+        if (typeof record.status === 'string' && statuses.includes(record.status)) googleStatus = record.status as GeminiHttpDiagnostic['googleStatus'];
+      }
+    }
+  } catch { /* Keep unknown when the SDK does not expose a safe structured payload. */ }
+  const errorCategory: NonNullable<GeminiHttpDiagnostic['errorCategory']> =
+    status === 429 ? 'rate_limited' :
+    googleStatus === 'UNAVAILABLE' ? 'service_unavailable' :
+    googleStatus === 'RESOURCE_EXHAUSTED' ? 'resource_exhausted' :
+    googleStatus === 'PERMISSION_DENIED' ? 'permission_denied' :
+    googleStatus === 'UNAUTHENTICATED' ? 'authentication' : 'unknown';
+  return { ...(googleCode !== undefined ? { googleCode } : {}), googleStatus, errorCategory, structuredErrorPresent };
 }
 
 const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 240;
@@ -497,7 +524,7 @@ export class GeminiProvider implements IAIProvider {
         conversationMessageCount: messages.length,
         functionCallCount: messages.reduce((count, message) => count + (message.toolCalls?.length ?? 0), 0),
         functionResultCount: messages.filter((message) => message.role === 'tool').length,
-      }) : undefined;
+      }) : status !== undefined ? extractNon400Diagnostic(error, status) : undefined;
       throw new GeminiProviderError(
         providerErrorForStatus(status, { model }).code,
         status,

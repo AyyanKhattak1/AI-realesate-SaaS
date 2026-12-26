@@ -577,6 +577,42 @@ await test('HTTP 429 maps to RATE_LIMITED error', async () => {
   );
 });
 
+await test('non-400 diagnostics classify only structured allowlisted provider metadata', async () => {
+  const cases = [
+    { label: 'structured 503', body: { error: { code: 503, status: 'UNAVAILABLE', message: 'PRIVATE_RAW_503_BODY' } }, status: 503, category: 'service_unavailable', structured: true, google: 'UNAVAILABLE' },
+    { label: 'unstructured SDK 503', body: { message: 'PRIVATE_UNSTRUCTURED_503_BODY' }, status: 503, category: 'unknown', structured: false, google: 'UNKNOWN' },
+    { label: 'structured 429', body: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'PRIVATE_RAW_429_BODY' } }, status: 429, category: 'rate_limited', structured: true, google: 'RESOURCE_EXHAUSTED' },
+    { label: 'structured authentication', body: { error: { code: 401, status: 'UNAUTHENTICATED', message: 'PRIVATE_AUTH_BODY' } }, status: 401, category: 'authentication', structured: true, google: 'UNAUTHENTICATED' },
+    { label: 'structured permission', body: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'PRIVATE_PERMISSION_BODY' } }, status: 403, category: 'permission_denied', structured: true, google: 'PERMISSION_DENIED' },
+    { label: 'malformed structured metadata', body: { error: { code: '503', status: 'PRIVATE_STATUS', message: 'PRIVATE_MALFORMED_BODY' } }, status: 503, category: 'unknown', structured: true, google: 'UNKNOWN' },
+  ] as const;
+  for (const item of cases) {
+    const provider = providerFor([mockFetchResponse(item.body, item.status)]);
+    try {
+      await provider.generateCompletion([{ role: 'user', content: 'safe synthetic request' }]);
+      assert.fail(`Expected ${item.label} error`);
+    } catch (error) {
+      assert(error instanceof GeminiProviderError);
+      assert.equal(error.status, item.status);
+      assert.equal(error.diagnostics?.errorCategory, item.category);
+      assert.equal(error.diagnostics?.structuredErrorPresent, item.structured);
+      assert.equal(error.diagnostics?.googleStatus, item.google);
+      assert.equal(JSON.stringify(error.diagnostics).includes('PRIVATE_'), false);
+      assert.equal(error.message.includes('PRIVATE_'), false);
+    }
+  }
+
+  const missingMetadata = providerFor([mockFetchResponse({}, 503)]);
+  await assert.rejects(() => missingMetadata.generateCompletion([{ role: 'user', content: 'safe' }]), (error: unknown) =>
+    error instanceof GeminiProviderError && error.status === 503 && error.diagnostics?.errorCategory === 'unknown' && error.diagnostics.structuredErrorPresent === false);
+});
+
+await test('timeout remains classified as TIMEOUT without structured provider diagnostics', async () => {
+  const hangingProvider = new GeminiProvider({ apiKey: 'test-key', model: 'gemini-2.5-flash', timeoutMs: 5, client: { models: { generateContent: () => new Promise(() => undefined) } } as never });
+  await assert.rejects(() => hangingProvider.generateCompletion([{ role: 'user', content: 'safe timeout probe' }]), (error: unknown) =>
+    error instanceof GeminiProviderError && error.code === 'TIMEOUT' && error.diagnostics === undefined);
+});
+
 await test('HTTP 500+ maps to UNAVAILABLE error', async () => {
   const provider503 = providerFor([
     mockFetchResponse({ error: { code: 503, message: 'Service unavailable' } }, 503),
