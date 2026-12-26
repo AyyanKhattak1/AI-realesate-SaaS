@@ -657,7 +657,7 @@ void (async () => {
   await test('discovers available viewing slots based on schedules and existing bookings', async () => {
     const client = new MockTenantClient(AGENCY_ID_A);
     // Add active schedule for Wednesday (day 3)
-    // 2026-12-02 is a future Wednesday.
+    // 2027-01-06 is a future Wednesday.
     client.schedules = [
       {
         id: crypto.randomUUID(),
@@ -675,8 +675,8 @@ void (async () => {
     const context = makeTenantContext(AGENCY_ID_A);
 
     const slots = await service.findAvailableSlots(context, {
-      startDate: '2026-12-02',
-      endDate: '2026-12-02',
+      startDate: '2027-01-06',
+      endDate: '2027-01-06',
     });
 
     // 10:00-11:00 and 11:00-12:00 -> 2 slots

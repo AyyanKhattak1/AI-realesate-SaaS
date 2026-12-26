@@ -421,7 +421,7 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
         clarification: { type: 'string', enum: ['listing_intent', 'city', 'budget_currency', 'property_choice', 'viewing_time', 'contact_consent', 'general'] },
         acknowledgement: { type: 'string', enum: ['requirements', 'thanks', 'request'] },
         unavailableSubject: { type: 'string', enum: ['property_details', 'inventory', 'comparison', 'availability', 'booking', 'agency_information'] },
-        nextStep: { type: 'string', enum: ['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'contact_agency', 'clarify_requirements'] },
+        nextStep: { type: 'string', enum: ['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'request_viewing', 'contact_agency', 'clarify_requirements'] },
         propertyIds: { type: 'array', maxItems: 20, items: { type: 'string', format: 'uuid' } },
         comparisonPropertyIds: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', format: 'uuid' } },
         inventoryFacets: { type: 'boolean' },

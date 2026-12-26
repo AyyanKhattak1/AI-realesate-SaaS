@@ -116,6 +116,7 @@ await test('persists lead, consent, CRM event, and email event after affirmative
   const repo = f.repository as MemoryRepository;
   assert.deepEqual(repo.captures[0], {
     idempotencyKey: key, sessionId, conversationId, noticeVersion: CONTACT_CONSENT_NOTICE_VERSION,
+    purpose: 'general_enquiry', propertyId: null,
     phone: '+1 555 123 4567', fullName: 'A Visitor', email: 'visitor@example.test', contactChannel: 'email',
     notificationSender: 'notify@example.test', notificationSubject: 'A new property enquiry',
     notificationText: 'A visitor requested contact from your UqabAI assistant.\n\nName: A Visitor\nPhone: +1 555 123 4567\nEmail: visitor@example.test\nPreferred contact: email',
@@ -261,6 +262,7 @@ await test('PostgREST repository calls only the atomic dual-outbox capture RPC',
     p_notice_version: CONTACT_CONSENT_NOTICE_VERSION, p_phone: '+1 555 123 4567',
     p_contact_channel: 'any', p_full_name: null, p_email: null,
     p_sender: 'notify@example.test', p_subject: 'A new property enquiry', p_text: 'A visitor requested contact.',
+    p_capture_purpose: 'general_enquiry', p_property_id: null,
   });
 });
 
@@ -286,6 +288,7 @@ await test('existing SQL defines atomic consent, immutable notice wording, and i
   const consentSql = await readFile(new URL('../supabase/migrations/20261107000000_atomic_contact_consent.sql', import.meta.url), 'utf8');
   const outboxSql = await readFile(new URL('../supabase/migrations/20261031000000_initial_agency_schema.sql', import.meta.url), 'utf8');
   const emailSql = await readFile(new URL('../supabase/migrations/20261128000000_tenant_lead_email_outbox.sql', import.meta.url), 'utf8');
+  const viewingSql = await readFile(new URL('../supabase/migrations/20261226000000_viewing_request_lead_capture.sql', import.meta.url), 'utf8');
   const captureStart = emailSql.indexOf('CREATE OR REPLACE FUNCTION public.capture_lead_with_contact_consent_and_email_event');
   const captureEnd = emailSql.indexOf('REVOKE ALL ON FUNCTION public.capture_lead_with_contact_consent_and_email_event');
   const captureFunction = emailSql.slice(captureStart, captureEnd);
@@ -306,6 +309,10 @@ await test('existing SQL defines atomic consent, immutable notice wording, and i
   assert.ok(captureFunction.indexOf("'lead.email_notification_requested'") < captureFunction.indexOf('RETURN QUERY'));
   assert.equal((captureFunction.match(/ON CONFLICT \(idempotency_key\) DO NOTHING/g) ?? []).length, 2);
   assert.doesNotMatch(captureFunction, /EXCEPTION\s+WHEN/i);
+  assert.match(viewingSql, /capture_purpose TEXT NOT NULL DEFAULT 'general_enquiry'/);
+  assert.match(viewingSql, /property_id UUID REFERENCES public\.properties\(id\) ON DELETE RESTRICT/);
+  assert.match(viewingSql, /p_capture_purpose = 'viewing_request' AND p_property_id IS NULL/);
+  assert.match(viewingSql, /'lead\.email_notification_requested'/);
 });
 
 process.stdout.write(`Passed ${passed} tests.\n`);

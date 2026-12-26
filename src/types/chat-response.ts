@@ -26,6 +26,7 @@ export type ResponsePlanNextStep =
   | 'try_different_filters'
   | 'choose_property'
   | 'request_viewing_times'
+  | 'request_viewing'
   | 'contact_agency'
   | 'clarify_requirements';
 

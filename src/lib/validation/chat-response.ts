@@ -12,7 +12,7 @@ export const responsePlanSchema = z.object({
   clarification: z.enum(['listing_intent', 'city', 'budget_currency', 'property_choice', 'viewing_time', 'contact_consent', 'general']).optional(),
   acknowledgement: z.enum(['requirements', 'thanks', 'request']).optional(),
   unavailableSubject: z.enum(['property_details', 'inventory', 'comparison', 'availability', 'booking', 'agency_information']).optional(),
-  nextStep: z.enum(['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'contact_agency', 'clarify_requirements']).optional(),
+  nextStep: z.enum(['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'request_viewing', 'contact_agency', 'clarify_requirements']).optional(),
   propertyIds: distinctIds(uuid, 20).optional(),
   comparisonPropertyIds: distinctIds(uuid, 4).min(2).optional(),
   inventoryFacets: z.boolean().optional(),
@@ -21,8 +21,10 @@ export const responsePlanSchema = z.object({
   agencyInformation: z.boolean().optional(),
 }).strict().superRefine((plan, ctx) => {
   const hasReferences = Boolean(plan.propertyIds || plan.comparisonPropertyIds || plan.inventoryFacets || plan.viewingSlotIds || plan.bookingStatus || plan.agencyInformation);
-  if ((plan.speechAct === 'present_results') !== hasReferences) {
-    ctx.addIssue({ code: 'custom', path: ['speechAct'], message: 'present_results requires evidence references and other speech acts cannot carry them' });
+  const viewingRequestOffer = plan.speechAct === 'offer_next_step' && plan.nextStep === 'request_viewing';
+  if ((plan.speechAct === 'present_results' && !hasReferences) ||
+      (plan.speechAct !== 'present_results' && hasReferences && !(viewingRequestOffer && plan.propertyIds && plan.propertyIds.length === 1))) {
+    ctx.addIssue({ code: 'custom', path: ['speechAct'], message: 'Response references must be present results or one property grounding a viewing request offer' });
   }
   if (plan.speechAct === 'clarify' && plan.clarification === undefined) {
     ctx.addIssue({ code: 'custom', path: ['clarification'], message: 'clarify requires an approved clarification key' });
@@ -41,6 +43,9 @@ export const responsePlanSchema = z.object({
   if (plan.speechAct !== 'explain_unverified' && plan.unavailableSubject !== undefined) ctx.addIssue({ code: 'custom', path: ['unavailableSubject'], message: 'unavailableSubject is only valid with explain_unverified' });
   if (plan.speechAct !== 'offer_next_step' && plan.nextStep !== undefined) ctx.addIssue({ code: 'custom', path: ['nextStep'], message: 'nextStep is only valid with offer_next_step' });
   if (plan.propertyIds !== undefined && plan.propertyIds.length === 0) ctx.addIssue({ code: 'custom', path: ['propertyIds'], message: 'propertyIds must not be empty' });
+  if (viewingRequestOffer && (!plan.propertyIds || plan.propertyIds.length !== 1)) {
+    ctx.addIssue({ code: 'custom', path: ['propertyIds'], message: 'A viewing request offer must identify exactly one verified property' });
+  }
   if (plan.viewingSlotIds !== undefined && plan.viewingSlotIds.length === 0) ctx.addIssue({ code: 'custom', path: ['viewingSlotIds'], message: 'viewingSlotIds must not be empty' });
 });
 

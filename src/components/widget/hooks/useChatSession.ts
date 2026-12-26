@@ -80,6 +80,10 @@ export function useChatSession(options: UseChatSessionOptions): UseChatSessionRe
     return controller.retryContactCapture();
   }, [controller]);
 
+  const dismissViewingRequest = useCallback(() => {
+    controller.dismissViewingRequest();
+  }, [controller]);
+
   const resetSession = useCallback(() => {
     controller.resetSession();
   }, [controller]);
@@ -93,6 +97,7 @@ export function useChatSession(options: UseChatSessionOptions): UseChatSessionRe
     retryLastMessage,
     captureContact,
     retryContactCapture,
+    dismissViewingRequest,
     resetSession,
     isInitializing: state.status === 'initializing',
     isSending: state.status === 'in_flight',

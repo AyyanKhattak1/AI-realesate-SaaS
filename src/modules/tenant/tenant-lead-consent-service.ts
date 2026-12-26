@@ -7,6 +7,8 @@ import { getServerEnv } from '../../lib/env.ts';
 import { notificationEmailSchema } from '../../lib/validation/notification-email.ts';
 import type { TenantSessionValidationResult, TenantSessionService } from './tenant-session-service.ts';
 import type { ITenantConnectionFactory, ITenantDatabaseClient, TenantContext } from '../../types/tenant.ts';
+import type { VerifiedPropertyEvidence } from '../../types/property-evidence.ts';
+import { TenantViewingPropertyContextResolver, type ViewingPropertyContextResult } from './tenant-viewing-property-context-resolver.ts';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTACT_CHANNELS = ['phone', 'email', 'whatsapp', 'any'] as const;
@@ -15,6 +17,8 @@ const captureInputSchema = z.object({
   origin: z.string().min(8).max(500),
   sessionToken: z.string().min(10).max(1024),
   idempotencyKey: z.string().regex(UUID_V4),
+  purpose: z.enum(['general_enquiry', 'viewing_request']).default('general_enquiry'),
+  propertySelector: z.string().uuid().optional(),
   contact: z.object({
     phone: z.string().trim().min(5).max(32),
     fullName: z.string().trim().min(1).max(200).optional(),
@@ -26,17 +30,19 @@ const captureInputSchema = z.object({
     purpose: z.string().min(1).max(64),
     noticeVersion: z.string().trim().min(1).max(64),
   }).strict(),
-}).strict();
+}).strict().refine((input) => input.purpose === 'viewing_request' || input.propertySelector === undefined);
 
 export type TenantLeadContactInput = z.input<typeof captureInputSchema>;
 export type TenantLeadCaptureOutcome =
   | { outcome: 'captured'; leadId: string; isNewLead: boolean; replayed: boolean }
-  | { outcome: 'invalid_request' | 'invalid_consent' | 'invalid_session' | 'origin_unauthorized' | 'rate_limited' | 'unavailable' };
+  | { outcome: 'invalid_request' | 'invalid_consent' | 'invalid_session' | 'origin_unauthorized' | 'rate_limited' | 'property_missing' | 'property_ambiguous' | 'property_untrusted' | 'unavailable' };
 
 export interface TenantLeadCaptureCommand {
   idempotencyKey: string;
   sessionId: string;
   conversationId: string;
+  purpose?: 'general_enquiry' | 'viewing_request';
+  propertyId?: string | null;
   noticeVersion: string;
   phone: string;
   fullName: string | null;
@@ -62,6 +68,7 @@ export interface TenantLeadConsentServiceDependencies {
   sessions: Pick<TenantSessionService, 'validate'>;
   repository: ITenantLeadConsentRepository;
   getNotificationSender?: () => string | undefined;
+  viewingPropertyResolver?: Pick<TenantViewingPropertyContextResolver, 'resolve'>;
 }
 
 const rpcCaptureResultSchema = z.object({
@@ -83,12 +90,17 @@ export class TenantLeadConsentService {
   private readonly sessions: Pick<TenantSessionService, 'validate'>;
   private readonly repository: ITenantLeadConsentRepository;
   private readonly getNotificationSender: () => string | undefined;
+  private readonly viewingPropertyResolver: Pick<TenantViewingPropertyContextResolver, 'resolve'>;
 
   constructor(dependencies: TenantLeadConsentServiceDependencies) {
     this.connectionFactory = dependencies.connectionFactory;
     this.sessions = dependencies.sessions;
     this.repository = dependencies.repository;
     this.getNotificationSender = dependencies.getNotificationSender ?? (() => getServerEnv().RESEND_FROM_EMAIL);
+    this.viewingPropertyResolver = dependencies.viewingPropertyResolver ?? new TenantViewingPropertyContextResolver({
+      sessions: dependencies.sessions,
+      connectionFactory: dependencies.connectionFactory,
+    });
   }
 
   async capture(context: TenantContext, rawInput: unknown): Promise<TenantLeadCaptureOutcome> {
@@ -101,21 +113,40 @@ export class TenantLeadConsentService {
       return { outcome: 'invalid_request' };
     }
 
-    let session: TenantSessionValidationResult;
-    try { session = await this.sessions.validate(context, input.origin, input.sessionToken, 'lead_contact'); }
-    catch { return { outcome: 'unavailable' }; }
-    if (session.outcome !== 'valid') {
-      if (session.outcome === 'origin_unauthorized') return { outcome: 'origin_unauthorized' };
-      if (session.outcome === 'rate_limited') return { outcome: 'rate_limited' };
-      if (session.outcome === 'invalid_request') return { outcome: 'invalid_request' };
-      if (session.outcome === 'invalid_session') return { outcome: 'invalid_session' };
-      return { outcome: 'unavailable' };
-    }
-
-    const payload = session.payload;
-    if (payload.aid !== context.agency.id || payload.ori !== input.origin || !UUID_V4.test(payload.sid) ||
-        !UUID_V4.test(payload.cid) || payload.pur !== 'session' || payload.aud !== 'uqab:widget:chat') {
-      return { outcome: 'invalid_session' };
+    let sessionId: string;
+    let conversationId: string;
+    let propertyId: string | null = null;
+    let resolvedProperty: VerifiedPropertyEvidence | null = null;
+    if (input.purpose === 'viewing_request') {
+      let viewing: ViewingPropertyContextResult;
+      try { viewing = await this.viewingPropertyResolver.resolve(context, input.origin, input.sessionToken, input.propertySelector); }
+      catch { return { outcome: 'unavailable' }; }
+      if (viewing.outcome !== 'resolved') {
+        if (viewing.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+        if (viewing.outcome === 'property_missing' || viewing.outcome === 'property_ambiguous' || viewing.outcome === 'property_untrusted') return viewing;
+        return { outcome: 'unavailable' };
+      }
+      if (viewing.agencyId !== context.agency.id || !UUID_V4.test(viewing.sessionId) || !UUID_V4.test(viewing.conversationId)) return { outcome: 'invalid_session' };
+      sessionId = viewing.sessionId;
+      conversationId = viewing.conversationId;
+      propertyId = viewing.property.id;
+      resolvedProperty = viewing.property;
+    } else {
+      let session: TenantSessionValidationResult;
+      try { session = await this.sessions.validate(context, input.origin, input.sessionToken, 'lead_contact'); }
+      catch { return { outcome: 'unavailable' }; }
+      if (session.outcome !== 'valid') {
+        if (session.outcome === 'origin_unauthorized') return { outcome: 'origin_unauthorized' };
+        if (session.outcome === 'rate_limited') return { outcome: 'rate_limited' };
+        if (session.outcome === 'invalid_request') return { outcome: 'invalid_request' };
+        if (session.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+        return { outcome: 'unavailable' };
+      }
+      const payload = session.payload;
+      if (payload.aid !== context.agency.id || payload.ori !== input.origin || !UUID_V4.test(payload.sid) ||
+          !UUID_V4.test(payload.cid) || payload.pur !== 'session' || payload.aud !== 'uqab:widget:chat') return { outcome: 'invalid_session' };
+      sessionId = payload.sid;
+      conversationId = payload.cid;
     }
 
     let notificationSender: string;
@@ -124,17 +155,20 @@ export class TenantLeadConsentService {
     if (!notificationEmailSchema.safeParse(notificationSender).success) return { outcome: 'unavailable' };
     const command: TenantLeadCaptureCommand = {
       idempotencyKey: input.idempotencyKey,
-      sessionId: payload.sid,
-      conversationId: payload.cid,
+      sessionId,
+      conversationId,
+      purpose: input.purpose,
+      propertyId,
       noticeVersion: input.consent.noticeVersion,
       phone: input.contact.phone,
       fullName: input.contact.fullName ?? null,
       email: input.contact.email ?? null,
       contactChannel: input.contact.preferredContactChannel ?? 'any',
       notificationSender,
-      notificationSubject: 'A new property enquiry',
+      notificationSubject: input.purpose === 'viewing_request' ? 'A new viewing request' : 'A new property enquiry',
       notificationText: [
-        'A visitor requested contact from your UqabAI assistant.',
+        input.purpose === 'viewing_request' ? 'A visitor requested a viewing through your UqabAI assistant.' : 'A visitor requested contact from your UqabAI assistant.',
+        ...(resolvedProperty ? [`Property: ${resolvedProperty.title}`] : []),
         '',
         `Name: ${input.contact.fullName?.trim() || 'Not provided'}`,
         `Phone: ${input.contact.phone.trim()}`,
@@ -176,6 +210,8 @@ export class SupabaseTenantLeadConsentRepository implements ITenantLeadConsentRe
       p_sender: command.notificationSender,
       p_subject: command.notificationSubject,
       p_text: command.notificationText,
+      p_capture_purpose: command.purpose ?? 'general_enquiry',
+      p_property_id: command.propertyId ?? null,
     });
     if (result.error || !Array.isArray(result.data) || result.data.length !== 1) throw new Error('Lead consent storage is unavailable.');
     const row = rpcCaptureResultSchema.safeParse(result.data[0]);

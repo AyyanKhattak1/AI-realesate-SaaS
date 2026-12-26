@@ -28,6 +28,8 @@ const DB_ERROR = 'Lead service is temporarily unavailable.';
 
 const leadRowSchema = z.object({
   id: z.string().uuid(),
+  capture_purpose: z.enum(['general_enquiry', 'viewing_request']).default('general_enquiry'),
+  property_id: z.string().uuid().nullable().default(null),
   full_name: z.string().nullable().optional(),
   email: z.string().nullable().optional(),
   phone: z.string().nullable().optional(),

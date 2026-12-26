@@ -236,13 +236,17 @@ export const leadCaptureRequestSchema = z.object({
  */
 export const leadContactCaptureRequestSchema = z.object({
   embedToken: embedTokenSchema,
+  purpose: z.enum(['general_enquiry', 'viewing_request']).optional(),
+  propertySelector: z.string().uuid().optional(),
   fullName: z.string().trim().min(1).max(200).optional(),
   email: z.string().trim().email('Invalid email address format').max(255).optional(),
   phone: z.string().trim().min(5, 'Phone number must be at least 5 digits').max(32, 'Phone number too long'),
   preferredContactChannel: preferredContactChannelSchema.optional(),
   consentToContact: z.literal(true),
   noticeVersion: z.string().trim().min(1).max(64),
-}).strict();
+}).strict().refine((data) => data.purpose === 'viewing_request' || data.propertySelector === undefined, {
+  message: 'A property selector is only valid for a viewing request', path: ['propertySelector'],
+});
 
 // ============================================================================
 // 4. APPOINTMENT BOOKING & RESCHEDULING VALIDATION

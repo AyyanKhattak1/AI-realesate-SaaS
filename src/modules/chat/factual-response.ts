@@ -34,7 +34,7 @@ function inventorySnapshot(context: ConversationContext): { facets: NonNullable<
   return null;
 }
 
-function renderSpeechAct(plan: ResponsePlan): string {
+function renderSpeechAct(plan: ResponsePlan, viewingPropertyTitle?: string): string {
   switch (plan.speechAct) {
     case 'greet':
       return 'Hello! How can I help with your property search today?';
@@ -67,6 +67,7 @@ function renderSpeechAct(plan: ResponsePlan): string {
         case 'try_different_filters': return 'You can try different search filters.';
         case 'choose_property': return 'Choose a verified listing and I can help with its details.';
         case 'request_viewing_times': return 'Choose a listing if you would like me to check viewing times.';
+        case 'request_viewing': return `I couldn’t verify current viewing times. Would you like me to send a viewing request for ${viewingPropertyTitle}?`;
         case 'contact_agency': return 'You can contact the agency directly for further help.';
         default: return 'Tell me a little more about what you’re looking for.';
       }
@@ -97,7 +98,11 @@ export function resolveFactualResponsePlan(params: {
   const hasReferences = Boolean(
     plan.propertyIds || plan.comparisonPropertyIds || plan.inventoryFacets || plan.viewingSlotIds || plan.bookingStatus || plan.agencyInformation
   );
-  if ((plan.speechAct === 'present_results') !== hasReferences) return null;
+  const viewingRequestOffer = plan.speechAct === 'offer_next_step' && plan.nextStep === 'request_viewing';
+  const otherReferences = Boolean(plan.comparisonPropertyIds || plan.inventoryFacets || plan.viewingSlotIds || plan.bookingStatus || plan.agencyInformation);
+  if ((plan.speechAct === 'present_results' && !hasReferences) ||
+      (plan.speechAct !== 'present_results' && hasReferences &&
+       !(viewingRequestOffer && plan.propertyIds?.length === 1 && !otherReferences))) return null;
 
   const blocks: StructuredChatResponseBlock[] = [];
   if (plan.propertyIds) {
@@ -106,6 +111,11 @@ export function resolveFactualResponsePlan(params: {
     if (properties.some((property) => property.evidence.agencyId !== params.agencyId)) return null;
     blocks.push({ type: 'property_cards', properties, partial: true });
   }
+
+  const viewingProperty = plan.speechAct === 'offer_next_step' && plan.nextStep === 'request_viewing'
+    ? params.context.getCurrentTurnVerifiedPropertyEvidence(plan.propertyIds ?? [])
+    : [];
+  if (plan.nextStep === 'request_viewing' && viewingProperty.length !== 1) return null;
 
   if (plan.inventoryFacets) {
     const snapshot = inventorySnapshot(params.context);
@@ -150,7 +160,7 @@ export function resolveFactualResponsePlan(params: {
   if (blocks.length > 8) return null;
   const structuredResponse = validateStructuredChatResponse({ version: 'chat_response@1', blocks }, params.agencyId);
   if (!structuredResponse) return null;
-  return { message: renderSpeechAct(plan), structuredResponse };
+  return { message: renderSpeechAct(plan, viewingProperty[0]?.title), structuredResponse };
 }
 
 export function safeFactualResponse(message = 'I couldn’t verify that information right now. Please try again or ask me to check the agency catalog.'): ResolvedFactualResponse {

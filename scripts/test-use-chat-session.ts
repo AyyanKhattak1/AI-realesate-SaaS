@@ -256,7 +256,7 @@ test('Session persistence: refresh restores server transcript and sends no clien
         agency: samplePublicAgency,
         messages: [
           { role: 'user', content: 'Show me two bedroom homes.' },
-          { role: 'assistant', content: 'I found verified listings.' },
+          { role: 'assistant', content: 'I found verified listings.', legacyResponse: true },
         ],
       } });
     }
@@ -265,7 +265,7 @@ test('Session persistence: refresh restores server transcript and sends no clien
       assert.equal('history' in body, false);
       assert.equal('sessionId' in body, false);
       assert.equal('conversationId' in body, false);
-      return Response.json({ success: true, data: { sessionId: '11111111-1111-4111-8111-111111111111', message: 'Continuing with server history.' } });
+      return Response.json({ success: true, data: { sessionId: '11111111-1111-4111-8111-111111111111', message: 'Continuing with server history.', structuredResponse: { version: 'chat_response@1', blocks: [] } } });
     }
     throw new Error(`Unexpected URL ${url}`);
   };
@@ -432,6 +432,7 @@ test('Chat: sends exact required headers (X-Session-Token, Idempotency-Key) and 
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'I found 2 luxury villas in Palm Jumeirah.',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
           appointmentPrompt: false,
           leadCaptured: true,
         },
@@ -523,6 +524,7 @@ test('Renewal: captures renewed X-Session-Token header from /api/chat and uses i
           data: {
             sessionId: '11111111-1111-4111-8111-111111111111',
             message: `Response for turn ${callCount}`,
+            structuredResponse: { version: 'chat_response@1', blocks: [] },
           },
         }),
         { status: 200, headers: responseHeaders }
@@ -649,6 +651,7 @@ test('Idempotency: generates fresh key per turn and strictly preserves key on re
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Retry succeeded!',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -723,6 +726,7 @@ test('Concurrency: blocks simultaneous message submissions when request is in_fl
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Done',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -788,6 +792,7 @@ test('Network: network dropouts preserve user message and enable retry upon reco
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Welcome back online!',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -856,6 +861,7 @@ test('Security: request body sends only embedToken and message (no history or se
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'OK',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -904,6 +910,7 @@ test('Reset: wipes in-memory token, messages, and state back to uninitialized', 
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'OK',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }

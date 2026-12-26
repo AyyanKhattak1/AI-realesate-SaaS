@@ -203,6 +203,8 @@ export interface PropertyImage {
  */
 export interface Lead {
   id: string;
+  capture_purpose?: 'general_enquiry' | 'viewing_request';
+  property_id?: string | null;
   full_name: string | null;
   email: string | null;
   phone: string | null;

@@ -203,6 +203,8 @@ Normalized gallery images linked to properties (`property_id` FK -> `properties`
 #### 6. `leads`
 Captured prospects and qualification data:
 - `budget_min >= 0`, `budget_max >= 0`.
+- `capture_purpose` is `general_enquiry` (the backward-compatible default) or `viewing_request`; viewing requests require a valid `property_id` foreign key to the same agency database's `properties` table.
+- The atomic contact-consent and email-event capture RPC persists purpose/property together with the lead and existing consent and CRM/email outbox events. Viewing property association is resolved from the validated session's persisted conversation evidence before the RPC; browser selectors are only matched against that evidence.
 - **Budget Range Check**: `CONSTRAINT chk_leads_budget_range CHECK (budget_min IS NULL OR budget_max IS NULL OR budget_max >= budget_min)`.
 
 #### 7. `conversations` & `messages`

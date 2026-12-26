@@ -268,6 +268,7 @@ test('Chat: sends exact required headers (X-Session-Token, Idempotency-Key) and 
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'I found 2 luxury villas in Palm Jumeirah.',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
           appointmentPrompt: false,
           leadCaptured: true,
           suggestedProperties: [samplePropertySummary],
@@ -361,6 +362,7 @@ test('Renewal: captures renewed X-Session-Token header from /api/chat and uses i
           data: {
             sessionId: '11111111-1111-4111-8111-111111111111',
             message: `Response for turn ${callCount}`,
+            structuredResponse: { version: 'chat_response@1', blocks: [] },
           },
         }),
         { status: 200, headers: responseHeaders }
@@ -487,6 +489,7 @@ test('Idempotency: generates fresh key per turn and strictly preserves key on re
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Retry succeeded!',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -536,7 +539,7 @@ test('Idempotency: generates an RFC 4122 UUIDv4 key for a new turn', async () =>
       } }), { status: 200 });
     }
     capturedKey = new Headers(init?.headers).get('idempotency-key') ?? '';
-    return new Response(JSON.stringify({ success: true, data: { sessionId: 's', message: 'OK' } }), { status: 200 });
+    return new Response(JSON.stringify({ success: true, data: { sessionId: '11111111-1111-4111-8111-111111111111', message: 'OK', structuredResponse: { version: 'chat_response@1', blocks: [] } } }), { status: 200 });
   };
   const controller = new ChatSessionController({ embedToken: 'valid_embed_token_12345', customFetch: mockFetch });
   await controller.initSession();
@@ -559,7 +562,7 @@ test('Expiry: refuses to replay an old turn under a newly initialized conversati
     if (chatKeys.length === 1) {
       return new Response(JSON.stringify({ success: false, error: { code: 'UNAUTHORIZED', message: 'Session token has expired' } }), { status: 401 });
     }
-    return new Response(JSON.stringify({ success: true, data: { sessionId: 's', message: 'Recovered' } }), { status: 200 });
+    return new Response(JSON.stringify({ success: true, data: { sessionId: '11111111-1111-4111-8111-111111111111', message: 'Recovered', structuredResponse: { version: 'chat_response@1', blocks: [] } } }), { status: 200 });
   };
   const controller = new ChatSessionController({ embedToken: 'valid_embed_token_12345', customFetch: mockFetch });
   await controller.initSession();
@@ -625,6 +628,7 @@ test('Concurrency: blocks simultaneous message submissions when request is in_fl
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Done',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -690,6 +694,7 @@ test('Network: network dropouts preserve user message and enable retry upon reco
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'Welcome back online!',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -758,6 +763,7 @@ test('Security: request body sends only embedToken and message (no history or se
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'OK',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }
@@ -805,6 +811,7 @@ test('Reset: wipes in-memory token, messages, and state back to uninitialized', 
         data: {
           sessionId: '11111111-1111-4111-8111-111111111111',
           message: 'OK',
+          structuredResponse: { version: 'chat_response@1', blocks: [] },
         },
       }),
       { status: 200 }

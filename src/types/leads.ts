@@ -32,6 +32,9 @@ export interface LeadContactCaptureResponse {
 }
 
 export interface LeadContactCaptureInput {
+  purpose?: 'general_enquiry' | 'viewing_request';
+  /** Untrusted selector; the server must match it to verified conversation evidence. */
+  propertySelector?: string;
   fullName?: string;
   email?: string;
   phone: string;

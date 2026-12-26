@@ -59,6 +59,7 @@ export interface ChatSessionState {
   contactCaptureError: string | null;
   contactCaptureSucceeded: boolean;
   canRetryContactCapture: boolean;
+  viewingRequestProperty: { id: string; title: string } | null;
 }
 
 // ============================================================================
@@ -111,6 +112,7 @@ export interface UseChatSessionReturn extends ChatSessionState {
   /** Submits the optional, explicit-consent contact form without sending PII to the model. */
   captureContact: (input: LeadContactCaptureInput) => Promise<boolean>;
   retryContactCapture: () => Promise<boolean>;
+  dismissViewingRequest: () => void;
   /** Resets the local session state back to uninitialized */
   resetSession: () => void;
   /** Convenience boolean: whether session is initializing */

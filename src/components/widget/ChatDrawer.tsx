@@ -101,13 +101,20 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
       )}
 
       <footer className="uqab-drawer-footer">
-        {enableContactCapture && contactFormOpen && <ContactCaptureForm agencyName={agencyLabel} demoMode={demoMode} session={session} onClose={() => setContactFormOpen(false)} />}
+        {enableContactCapture && (contactFormOpen || session.viewingRequestProperty !== null) && <ContactCaptureForm
+          agencyName={agencyLabel}
+          purpose={session.viewingRequestProperty ? 'viewing_request' : 'general_enquiry'}
+          propertyTitle={session.viewingRequestProperty?.title}
+          demoMode={demoMode}
+          session={session}
+          onClose={() => { setContactFormOpen(false); session.dismissViewingRequest(); }}
+        />}
         <ChatInput
           inputRef={inputRef}
           disabled={!session.agency || session.isInitializing || session.isSending || session.canRetry || session.status === 'expired'}
           onSubmit={session.sendMessage}
         />
-        {enableContactCapture && <button className="uqab-contact-launch" type="button" onClick={() => setContactFormOpen(true)} disabled={!session.agency || session.isSending}>
+        {enableContactCapture && <button className="uqab-contact-launch" type="button" onClick={() => setContactFormOpen(true)} disabled={!session.agency || session.isSending || session.viewingRequestProperty !== null}>
           Request an agent follow-up <span aria-hidden="true">↗</span>
         </button>}
         <p className="uqab-privacy-note"><span aria-hidden="true">⌑</span> A private conversation with {agencyLabel}</p>

@@ -61,6 +61,7 @@ Its primary objective is to convert website visitors into qualified leads, prope
 8. **Viewing & Consultation Scheduling**:
    - Coordinates viewing availability for specific properties or general agent consultations against agency availability rules.
    - Collects preferred date and time slots directly within the conversation.
+   - When times cannot be verified, visitors can explicitly request an agent-confirmed viewing for a property already verified in their conversation. A saved request is not a booked appointment.
 
 9. **Confirmations & Reminders**:
    - Triggers booking acknowledgments and automated appointment reminders to prospects via external automations (n8n).

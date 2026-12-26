@@ -88,6 +88,8 @@ export function createProductionLeadContactHandler(
         embedToken,
         consentToContact,
         noticeVersion,
+        purpose,
+        propertySelector,
         ...contact
       } = parsed.data;
 
@@ -198,6 +200,8 @@ export function createProductionLeadContactHandler(
           origin: canonicalOrigin,
           sessionToken,
           idempotencyKey,
+          purpose,
+          propertySelector,
           contact: {
             phone: contact.phone,
             fullName: contact.fullName,
@@ -221,6 +225,9 @@ export function createProductionLeadContactHandler(
         }
         if (captureOutcome.outcome === 'invalid_session') {
           throw AppError.unauthorized('Session is invalid or expired.');
+        }
+        if (captureOutcome.outcome === 'property_missing' || captureOutcome.outcome === 'property_ambiguous' || captureOutcome.outcome === 'property_untrusted') {
+          throw AppError.badRequest('A viewing request must match a verified property in this conversation.');
         }
         throw new AppError('SERVICE_UNAVAILABLE', 'Contact capture failed.', 503);
       }

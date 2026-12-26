@@ -9,12 +9,14 @@ import {
 
 interface ContactCaptureFormProps {
   agencyName: string;
+  purpose?: 'general_enquiry' | 'viewing_request';
+  propertyTitle?: string;
   demoMode?: boolean;
   session: UseChatSessionReturn;
   onClose: () => void;
 }
 
-export function ContactCaptureForm({ agencyName, demoMode = false, session, onClose }: ContactCaptureFormProps) {
+export function ContactCaptureForm({ agencyName, purpose = 'general_enquiry', propertyTitle, demoMode = false, session, onClose }: ContactCaptureFormProps) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -29,6 +31,8 @@ export function ContactCaptureForm({ agencyName, demoMode = false, session, onCl
     }
     if (!consented) return;
     await session.captureContact({
+      purpose,
+      ...(purpose === 'viewing_request' && session.viewingRequestProperty ? { propertySelector: session.viewingRequestProperty.id } : {}),
       phone,
       ...(fullName.trim() ? { fullName: fullName.trim() } : {}),
       ...(email.trim() ? { email: email.trim() } : {}),
@@ -43,7 +47,9 @@ export function ContactCaptureForm({ agencyName, demoMode = false, session, onCl
       {session.contactCaptureSucceeded ? (
         <div role="status">
           <h2 id="uqab-contact-title">Request saved</h2>
-          <p>{demoMode
+          <p>{purpose === 'viewing_request'
+            ? `Your viewing request for ${propertyTitle ?? 'this property'} has been sent to ${agencyName}. The agency must confirm a time; the viewing is not booked yet.`
+            : demoMode
             ? `Your follow-up request has been saved with your demo conversation for ${agencyName}. This demo does not send automatic staff notifications.`
             : `Your follow-up request has been saved for ${agencyName}. The assistant cannot confirm whether staff have been notified.`}</p>
           <button type="button" onClick={onClose}>Close</button>
@@ -51,10 +57,11 @@ export function ContactCaptureForm({ agencyName, demoMode = false, session, onCl
       ) : (
         <form onSubmit={(event) => void submit(event)}>
           <div className="uqab-contact-heading">
-            <div><p className="uqab-contact-eyebrow">Optional next step</p><h2 id="uqab-contact-title">Ask an agent to follow up</h2></div>
+            <div><p className="uqab-contact-eyebrow">Optional next step</p><h2 id="uqab-contact-title">{purpose === 'viewing_request' ? 'Request a viewing' : 'Ask an agent to follow up'}</h2></div>
             <button type="button" className="uqab-contact-dismiss" onClick={onClose} aria-label="Close contact form">×</button>
           </div>
           <p className="uqab-contact-copy">Your details are sent securely to {agencyName}; they are not added to the AI conversation.</p>
+          {purpose === 'viewing_request' && <p className="uqab-contact-copy">Property: <strong>{propertyTitle ?? 'Selected property'}</strong>. The agency will confirm whether a viewing time is available.</p>}
           <label>Name <span>(optional)</span><input autoComplete="name" maxLength={200} value={fullName} onChange={(event) => setFullName(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
           <label>Phone<input required type="tel" autoComplete="tel" minLength={5} maxLength={32} value={phone} onChange={(event) => setPhone(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
           <label>Email <span>(optional)</span><input type="email" autoComplete="email" maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
@@ -71,7 +78,7 @@ export function ContactCaptureForm({ agencyName, demoMode = false, session, onCl
           <div className="uqab-contact-actions">
             <button type="button" className="uqab-contact-skip" onClick={onClose}>Skip for now</button>
             <button type="submit" disabled={session.isCapturingContact || (!session.canRetryContactCapture && !consented)}>
-              {session.isCapturingContact ? 'Sending…' : session.canRetryContactCapture ? 'Retry request' : 'Send request'}
+              {session.isCapturingContact ? 'Sending…' : session.canRetryContactCapture ? 'Retry request' : purpose === 'viewing_request' ? 'Send viewing request' : 'Send request'}
             </button>
           </div>
         </form>

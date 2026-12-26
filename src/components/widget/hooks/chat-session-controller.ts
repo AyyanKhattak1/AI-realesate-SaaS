@@ -62,6 +62,28 @@ export class ChatSessionController {
   #tenantOriginAssertion: string | undefined;
   readonly #initializationSecretGenerator: () => string;
   #initializationPromise: Promise<void> | null = null;
+  #diagnosticSequence = 0;
+  #activeDiagnostics = new Map<string, string>();
+  #statusOwner: string | null = null;
+
+  private diagnostic(operation: string, correlationId: string, event: string, fields: Record<string, string | number | boolean | null> = {}): void {
+    try { console.info(JSON.stringify({ event: 'widget_request_diagnostic', operation, correlationId, detail: event, ...fields })); } catch { /* Diagnostics must not affect controller behavior. */ }
+  }
+
+  private beginDiagnostic(operation: string): string {
+    const correlationId = typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `widget-${++this.#diagnosticSequence}`;
+    const overlaps = this.#activeDiagnostics.size > 0;
+    this.#activeDiagnostics.set(correlationId, operation);
+    this.diagnostic(operation, correlationId, 'started', { overlaps, activeOperationCount: this.#activeDiagnostics.size, status: this.#state.status });
+    return correlationId;
+  }
+
+  private endDiagnostic(operation: string, correlationId: string, succeeded: boolean): void {
+    this.diagnostic(operation, correlationId, succeeded ? 'succeeded' : 'failed', { status: this.#state.status, statusOwner: this.#statusOwner });
+    this.#activeDiagnostics.delete(correlationId);
+  }
 
   private static readonly uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -108,6 +130,7 @@ export class ChatSessionController {
       contactCaptureError: null,
       contactCaptureSucceeded: false,
       canRetryContactCapture: false,
+      viewingRequestProperty: null,
     };
   }
 
@@ -141,7 +164,11 @@ export class ChatSessionController {
     }
   }
 
-  private updateState(partial: Partial<ChatSessionState>): void {
+  private updateState(partial: Partial<ChatSessionState>, owner?: { operation: string; correlationId: string }): void {
+    if (partial.status && owner) {
+      this.#statusOwner = `${owner.operation}:${owner.correlationId}`;
+      this.diagnostic(owner.operation, owner.correlationId, 'status_transition', { from: this.#state.status, to: partial.status, activeOperationCount: this.#activeDiagnostics.size });
+    }
     this.#state = { ...this.#state, ...partial };
     this.notify();
   }
@@ -343,6 +370,21 @@ export class ChatSessionController {
       return false;
     }
 
+    const viewingOffer = this.#state.messages.at(-1);
+    if (viewingOffer?.role === 'assistant' && /would you like me to send a viewing request(?: for [^?]+)?\?/i.test(viewingOffer.content) &&
+        /^(?:yes(?:,? please)?|please do|sure(?:,? please)?|go ahead|i(?:'d| would) like that|that would be great)[.! ]*$/i.test(content)) {
+      const responseProperties = viewingOffer.structuredResponse?.blocks
+        .filter((block) => block.type === 'property_cards')
+        .flatMap((block) => block.properties);
+      const properties = responseProperties?.length ? responseProperties : viewingOffer.suggestedProperties ?? [];
+      const named = properties.filter((property) => viewingOffer.content.toLocaleLowerCase().includes(property.title.toLocaleLowerCase()));
+      const property = named.length === 1 ? named[0] : properties.length === 1 ? properties[0] : null;
+      if (!property) return false;
+      const message: WidgetMessage = { id: this.#uuid(), role: 'user', content, createdAt: this.#now(), status: 'sent' };
+      this.updateState({ messages: [...this.#state.messages, message], viewingRequestProperty: { id: property.id, title: property.title } });
+      return true;
+    }
+
     // Guard: Require initialized session token
     if (!this.#sessionToken || this.#state.status === 'uninitialized') {
       await this.initSession();
@@ -379,14 +421,17 @@ export class ChatSessionController {
       selectedViewingSlotId,
     };
 
+    const diagnosticId = this.beginDiagnostic('chat_submission');
     this.updateState({
       status: 'in_flight',
       messages: [...this.#state.messages, optimisticMessage],
       error: null,
       canRetry: false,
-    });
+    }, { operation: 'chat_submission', correlationId: diagnosticId });
 
-    return this.#executeChatTurn(idempotencyKey, userMessageId, content, selectedViewingSlotId);
+    const completed = await this.#executeChatTurn(idempotencyKey, userMessageId, content, selectedViewingSlotId, undefined, diagnosticId);
+    this.endDiagnostic('chat_submission', diagnosticId, completed);
+    return completed;
   }
 
   /**
@@ -426,20 +471,23 @@ export class ChatSessionController {
       return false;
     }
 
+    const diagnosticId = this.beginDiagnostic('proactive_greeting');
     this.updateState({
       status: 'in_flight',
       error: null,
       canRetry: false,
-    });
+    }, { operation: 'proactive_greeting', correlationId: diagnosticId });
 
     try {
-      const success = await this.#executeChatTurn(idempotencyKey, userMessageId, PROACTIVE_GREETING_PROMPT, undefined, { isGreeting: true });
+      const success = await this.#executeChatTurn(idempotencyKey, userMessageId, PROACTIVE_GREETING_PROMPT, undefined, { isGreeting: true }, diagnosticId);
       if (!success) {
         try { this.#storage()?.removeItem(storageKey); } catch { /* ignore */ }
       }
+      this.endDiagnostic('proactive_greeting', diagnosticId, success);
       return success;
     } catch (err) {
       try { this.#storage()?.removeItem(storageKey); } catch { /* ignore */ }
+      this.endDiagnostic('proactive_greeting', diagnosticId, false);
       throw err;
     }
   }
@@ -475,14 +523,17 @@ export class ChatSessionController {
       m.id === userMessageId ? { ...m, status: 'sending' as const, errorMessage: undefined } : m
     );
 
+    const diagnosticId = this.beginDiagnostic('chat_retry');
     this.updateState({
       status: 'in_flight',
       messages: updatedMessages,
       error: null,
       canRetry: false,
-    });
+    }, { operation: 'chat_retry', correlationId: diagnosticId });
 
-    return this.#executeChatTurn(idempotencyKey, userMessageId, content, this.#lastTurn.selectedViewingSlotId);
+    const completed = await this.#executeChatTurn(idempotencyKey, userMessageId, content, this.#lastTurn.selectedViewingSlotId, undefined, diagnosticId);
+    this.endDiagnostic('chat_retry', diagnosticId, completed);
+    return completed;
   }
 
   // ==========================================================================
@@ -494,7 +545,8 @@ export class ChatSessionController {
     userMessageId: string,
     content: string,
     selectedViewingSlotId?: string,
-    turnOptions?: { isGreeting?: boolean }
+    turnOptions?: { isGreeting?: boolean },
+    diagnosticId = 'untracked'
   ): Promise<boolean> {
     const url = this.#apiUrl('chat');
 
@@ -513,6 +565,7 @@ export class ChatSessionController {
           ...(selectedViewingSlotId ? { selectedViewingSlotId } : {}),
         }),
       });
+      this.diagnostic(turnOptions?.isGreeting ? 'proactive_greeting' : 'chat_request', diagnosticId, 'response_received', { httpStatus: response.status, responseOk: response.ok });
 
       // 1. Capture Rolling Renewal Token from response headers (if present)
       const renewedToken = response.headers.get('x-session-token');
@@ -525,13 +578,16 @@ export class ChatSessionController {
       let json: ApiResponse<ChatResponse>;
       try {
         json = (await response.json()) as ApiResponse<ChatResponse>;
+        this.diagnostic(turnOptions?.isGreeting ? 'proactive_greeting' : 'chat_request', diagnosticId, 'json_parsed', { succeeded: true, jsonSuccess: json.success });
       } catch {
+        this.diagnostic(turnOptions?.isGreeting ? 'proactive_greeting' : 'chat_request', diagnosticId, 'json_parsed', { succeeded: false, jsonSuccess: null });
         throw new Error(`Failed to parse response from ${url} (HTTP ${response.status})`);
       }
 
       // 3. Handle Successful Response (HTTP 200)
       if (response.ok && json.success) {
         const chatValidation = apiChatResponseSchema.safeParse(json.data);
+        this.diagnostic(turnOptions?.isGreeting ? 'proactive_greeting' : 'chat_request', diagnosticId, 'response_validated', { succeeded: chatValidation.success });
         if (!chatValidation.success) {
           throw new Error(`Invalid chat response from ${url}`);
         }
@@ -689,6 +745,10 @@ export class ChatSessionController {
     return this.#executeContactCapture(idempotencyKey, payload);
   }
 
+  public dismissViewingRequest(): void {
+    if (this.#state.viewingRequestProperty) this.updateState({ viewingRequestProperty: null });
+  }
+
   public async retryContactCapture(): Promise<boolean> {
     if (!this.#lastContactTurn || this.#state.status === 'in_flight') return false;
     if (!this.#sessionToken) {
@@ -701,6 +761,8 @@ export class ChatSessionController {
 
   async #executeContactCapture(idempotencyKey: string, payload: LeadContactCaptureInput): Promise<boolean> {
     const url = this.#apiUrl('lead/capture');
+    const diagnosticId = this.beginDiagnostic('lead_capture');
+    this.diagnostic('lead_capture', diagnosticId, 'request_started', { overlaps: this.#activeDiagnostics.size > 1 });
     this.updateState({ status: 'in_flight', isCapturingContact: true, contactCaptureError: null, contactCaptureSucceeded: false, canRetryContactCapture: false });
     try {
       const response = await this.#fetchFn(url, {
@@ -708,6 +770,7 @@ export class ChatSessionController {
         headers: { 'Content-Type': 'application/json', 'X-Session-Token': this.#sessionToken!, 'Idempotency-Key': idempotencyKey, ...this.#tenantOriginHeader() },
         body: JSON.stringify({ embedToken: this.#options.embedToken, ...payload }),
       });
+      this.diagnostic('lead_capture', diagnosticId, 'response_received', { httpStatus: response.status, responseOk: response.ok });
       const renewedToken = response.headers.get('x-session-token');
       if (renewedToken && renewedToken.trim() !== '' && renewedToken.length <= 1024) {
         this.#sessionToken = renewedToken.trim();
@@ -717,6 +780,7 @@ export class ChatSessionController {
       if (response.ok && json.success && json.data?.captured === true) {
         this.#lastContactTurn = null;
         this.updateState({ status: 'ready', isCapturingContact: false, contactCaptureSucceeded: true, contactCaptureError: null, canRetryContactCapture: false });
+        this.endDiagnostic('lead_capture', diagnosticId, true);
         return true;
       }
       const expired = response.status === 401;
@@ -728,9 +792,11 @@ export class ChatSessionController {
         ? json.error.message
         : 'Contact capture could not be confirmed. You can safely retry this request.';
       this.updateState({ status: expired ? 'expired' : 'ready', isCapturingContact: false, contactCaptureSucceeded: false, contactCaptureError: message, canRetryContactCapture: true });
+      this.endDiagnostic('lead_capture', diagnosticId, false);
       return false;
     } catch {
       this.updateState({ status: 'ready', isCapturingContact: false, contactCaptureSucceeded: false, contactCaptureError: 'Contact capture could not be confirmed. You can safely retry this request.', canRetryContactCapture: true });
+      this.endDiagnostic('lead_capture', diagnosticId, false);
       return false;
     }
   }
@@ -753,6 +819,7 @@ export class ChatSessionController {
       contactCaptureError: null,
       contactCaptureSucceeded: false,
       canRetryContactCapture: false,
+      viewingRequestProperty: null,
     });
   }
 
