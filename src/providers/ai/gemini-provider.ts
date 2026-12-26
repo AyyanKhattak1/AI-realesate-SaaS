@@ -274,6 +274,7 @@ export class GeminiProvider implements IAIProvider {
                 args: call.arguments,
                 ...(call.id ? { id: call.id } : {}),
               },
+              ...(call.providerMetadata?.geminiThoughtSignature ? { thoughtSignature: call.providerMetadata.geminiThoughtSignature } : {}),
             });
           }
         }
@@ -414,6 +415,7 @@ export class GeminiProvider implements IAIProvider {
         [];
 
       const toolCalls: AIToolCall[] = [];
+      const callParts = candidate.content?.parts?.filter((part) => Boolean(part.functionCall)) ?? [];
       for (let i = 0; i < rawFunctionCalls.length; i++) {
         const fc = rawFunctionCalls[i];
         if (fc && fc.name) {
@@ -421,6 +423,7 @@ export class GeminiProvider implements IAIProvider {
             id: fc.id || `call_${fc.name}_${i + 1}`,
             name: fc.name,
             arguments: (fc.args as Record<string, unknown>) || {},
+            ...(typeof callParts[i]?.thoughtSignature === 'string' ? { providerMetadata: { geminiThoughtSignature: callParts[i]!.thoughtSignature } } : {}),
           });
         }
       }

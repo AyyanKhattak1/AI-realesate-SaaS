@@ -20,6 +20,8 @@ export interface AIToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /** Provider-owned opaque continuation data; never rendered to visitors. */
+  providerMetadata?: { geminiThoughtSignature?: string };
 }
 
 export interface AIMessage {

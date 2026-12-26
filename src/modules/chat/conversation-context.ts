@@ -462,6 +462,7 @@ export class ConversationContext {
             id: tc.id,
             name: tc.name,
             arguments: tc.arguments ? JSON.parse(JSON.stringify(tc.arguments)) : {},
+            ...(tc.providerMetadata ? { providerMetadata: JSON.parse(JSON.stringify(tc.providerMetadata)) } : {}),
           }))
         : undefined,
     }));
@@ -489,6 +490,7 @@ export class ConversationContext {
             id: tc.id,
             name: tc.name,
             arguments: tc.arguments ? JSON.parse(JSON.stringify(tc.arguments)) : {},
+            ...(tc.providerMetadata ? { providerMetadata: JSON.parse(JSON.stringify(tc.providerMetadata)) } : {}),
           }))
         : undefined,
     }));

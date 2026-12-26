@@ -238,6 +238,77 @@ await test('consecutive tool messages merge into single user turn with multiple 
   assert.equal(contents[2]?.parts[1]?.functionResponse?.name, 'tool_b');
 });
 
+await test('Gemini thought signature survives tool-call extraction and follow-up serialization', async () => {
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const signature = 'synthetic-thought-signature-opaque';
+  const signedResponse = mockFetchResponse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { id: 'signed-call', name: 'tool_a', args: { query: 'safe' } }, thoughtSignature: signature }] }, finishReason: 'STOP' }] });
+  const provider = providerFor([signedResponse, mockGeminiCompletion('done')], capturedRequests);
+  const first = await provider.generateCompletion([{ role: 'user', content: 'search' }]);
+  assert.equal(first.message.toolCalls?.[0]?.providerMetadata?.geminiThoughtSignature, signature);
+  const followup = [
+    { role: 'user' as const, content: 'search' },
+    { role: 'assistant' as const, content: '', toolCalls: first.message.toolCalls },
+    { role: 'tool' as const, name: 'tool_a', toolCallId: 'signed-call', content: '{"success":true}' },
+  ];
+  await provider.generateCompletion(followup);
+  const body = capturedRequests[1]?.body;
+  const contents = body?.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+  assert.equal(contents[1]?.parts[0]?.thoughtSignature, signature);
+  assert.deepEqual(contents[1]?.parts[0]?.functionCall, { name: 'tool_a', args: { query: 'safe' }, id: 'signed-call' });
+});
+
+await test('multiple Gemini thought signatures remain attached to their original calls', async () => {
+  const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const signatureA = 'opaque-signature-alpha';
+  const signatureB = 'opaque-signature-beta';
+  const response = mockFetchResponse({ candidates: [{ content: { role: 'model', parts: [
+    { functionCall: { id: 'call-a', name: 'tool_a', args: { key: 'a' } }, thoughtSignature: signatureA },
+    { functionCall: { id: 'call-b', name: 'tool_b', args: { key: 'b' } }, thoughtSignature: signatureB },
+  ] }, finishReason: 'STOP' }] });
+  const provider = providerFor([response, mockGeminiCompletion('done')], captured);
+  const completion = await provider.generateCompletion([{ role: 'user', content: 'do both' }]);
+  assert.deepEqual(completion.message.toolCalls?.map((call) => [call.name, call.providerMetadata?.geminiThoughtSignature]), [
+    ['tool_a', signatureA], ['tool_b', signatureB],
+  ]);
+  await provider.generateCompletion([
+    { role: 'user', content: 'do both' },
+    { role: 'assistant', content: '', toolCalls: completion.message.toolCalls },
+    { role: 'tool', name: 'tool_a', toolCallId: 'call-a', content: '{"ok":true}' },
+    { role: 'tool', name: 'tool_b', toolCallId: 'call-b', content: '{"ok":true}' },
+  ]);
+  const contents = captured[1]?.body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+  assert.deepEqual(contents[1]?.parts.map((part) => part.thoughtSignature), [signatureA, signatureB]);
+  assert.deepEqual(contents[1]?.parts.map((part) => (part.functionCall as { id: string }).id), ['call-a', 'call-b']);
+});
+
+await test('signatures survive sequential Gemini tool rounds and preserve response pairing', async () => {
+  const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const signatureA = 'opaque-round-one-signature';
+  const signatureB = 'opaque-round-two-signature';
+  const provider = providerFor([
+    mockFetchResponse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { id: 'round-one', name: 'tool_a', args: { step: 1 } }, thoughtSignature: signatureA }] }, finishReason: 'STOP' }] }),
+    mockFetchResponse({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { id: 'round-two', name: 'tool_b', args: { step: 2 } }, thoughtSignature: signatureB }] }, finishReason: 'STOP' }] }),
+    mockGeminiCompletion('complete'),
+  ], captured);
+  const first = await provider.generateCompletion([{ role: 'user', content: 'two steps' }]);
+  const history = [
+    { role: 'user' as const, content: 'two steps' },
+    { role: 'assistant' as const, content: '', toolCalls: first.message.toolCalls },
+    { role: 'tool' as const, name: 'tool_a', toolCallId: 'round-one', content: '{"step":1}' },
+  ];
+  const second = await provider.generateCompletion(history);
+  history.push(
+    { role: 'assistant', content: '', toolCalls: second.message.toolCalls },
+    { role: 'tool', name: 'tool_b', toolCallId: 'round-two', content: '{"step":2}' },
+  );
+  await provider.generateCompletion(history);
+  const thirdContents = captured[2]?.body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+  const modelCalls = thirdContents.filter((entry) => entry.role === 'model').flatMap((entry) => entry.parts);
+  assert.deepEqual(modelCalls.map((part) => part.thoughtSignature), [signatureA, signatureB]);
+  const responses = thirdContents.filter((entry) => entry.role === 'user').flatMap((entry) => entry.parts).filter((part) => part.functionResponse);
+  assert.deepEqual(responses.map((part) => (part.functionResponse as { id: string }).id), ['round-one', 'round-two']);
+});
+
 await test('registered tool schemas serialize with Gemini-compatible keywords and union behavior', async () => {
   const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
   const registry = new ToolRegistry();

@@ -370,6 +370,41 @@ await test('assistant structured response metadata round-trips through the exist
   assert.deepEqual(history[1]?.metadata?.structuredResponse, structuredResponse);
 });
 
+await test('Gemini function-call thought signatures round-trip through tool_calls JSONB', async () => {
+  const db = new FakeTenantDb();
+  const store = new SupabaseTenantConversationStore(db.client(agencyA), { now: () => now });
+  const signature = 'opaque-gemini-thought-signature';
+  const call = { id: 'call-signed', name: 'get_inventory_facets', arguments: {}, providerMetadata: { geminiThoughtSignature: signature } };
+  await store.reserveTurn(agencyA, conversationId, key, fingerprint);
+  await store.appendTurn(agencyA, conversationId, [
+    { role: 'user', content: 'Search catalog' },
+    { role: 'assistant', content: '', toolCalls: [call] },
+    { role: 'tool', content: '{"success":true}', name: call.name, toolCallId: call.id },
+    { role: 'assistant', content: sampleResponse.message },
+  ], { idempotencyKey: key, requestFingerprint: fingerprint, response: sampleResponse });
+  const restored = await store.getHistory(agencyA, conversationId);
+  assert.equal(restored[1]?.toolCalls?.[0]?.providerMetadata?.geminiThoughtSignature, signature);
+});
+
+await test('multiple Gemini call signatures round-trip and malformed provider metadata is rejected', async () => {
+  const db = new FakeTenantDb();
+  const store = new SupabaseTenantConversationStore(db.client(agencyA), { now: () => now });
+  const calls = [
+    { id: 'sig-a', name: 'tool_a', arguments: {}, providerMetadata: { geminiThoughtSignature: 'signature-alpha' } },
+    { id: 'sig-b', name: 'tool_b', arguments: {}, providerMetadata: { geminiThoughtSignature: 'signature-beta' } },
+  ];
+  await store.reserveTurn(agencyA, conversationId, key, fingerprint);
+  await store.appendTurn(agencyA, conversationId, [
+    { role: 'user', content: 'Run both checks' },
+    { role: 'assistant', content: '', toolCalls: calls },
+    { role: 'tool', name: 'tool_a', toolCallId: 'sig-a', content: '{"ok":true}' },
+    { role: 'tool', name: 'tool_b', toolCallId: 'sig-b', content: '{"ok":true}' },
+    { role: 'assistant', content: sampleResponse.message },
+  ], { idempotencyKey: key, requestFingerprint: fingerprint, response: sampleResponse });
+  const restored = await store.getHistory(agencyA, conversationId);
+  assert.deepEqual(restored[1]?.toolCalls?.map((call) => call.providerMetadata?.geminiThoughtSignature), ['signature-alpha', 'signature-beta']);
+});
+
 await test('JSONB key reordering at nested levels passes while message content and tool structure stay strict', async () => {
   const complete = async (
     configure?: (db: FakeTenantDb) => void,

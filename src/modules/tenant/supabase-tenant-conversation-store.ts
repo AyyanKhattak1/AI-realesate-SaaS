@@ -65,6 +65,7 @@ const toolCallSchema = z.object({
   id: z.string().min(1).max(256),
   name: z.string().min(1).max(256),
   arguments: z.record(z.string(), z.unknown()),
+  providerMetadata: z.object({ geminiThoughtSignature: z.string().min(1).max(16384) }).strict().optional(),
 }).strict();
 
 const turnSchema = z.object({
