@@ -32,7 +32,7 @@ import type { PropertyComparison } from '../../types/property-evidence.ts';
 import type { StructuredChatResponse } from '../../types/chat-response.ts';
 import { ConversationContext } from './conversation-context.ts';
 import { buildSystemInstructions, agencyInstructionConfigFromSettings, type AgencyInstructionConfig } from './system-instructions.ts';
-import { toolRegistry, TOOL_NAMES, MUTATION_TOOLS, type ToolResult } from './tool-registry.ts';
+import { normalizeFinalizeResponseInput, toolRegistry, TOOL_NAMES, MUTATION_TOOLS, type ToolResult } from './tool-registry.ts';
 import { ToolExecutor, type ToolExecutorServices } from './tool-executor.ts';
 import { resolveFactualResponsePlan, safeFactualResponse, safeResponsePreservingBooking, type ResolvedFactualResponse } from './factual-response.ts';
 import { responsePlanSchema } from '../../lib/validation/chat-response.ts';
@@ -383,7 +383,8 @@ export class AIEngine {
             conversationContext.addAssistantMessage('', toolCalls);
             toolCallRounds++;
             const call = finalizeCalls[0];
-            const validation = toolRegistry.validateToolInput(call.name, call.arguments);
+            const normalizedArguments = normalizeFinalizeResponseInput(call.arguments);
+            const validation = toolRegistry.validateToolInput(call.name, normalizedArguments);
             diagnose('finalize_response_validation', { inputValid: validation.success });
             if (!validation.success) {
               diagnose('finalize_response_input_rejected', safeFinalizeValidationDetails(call.arguments));

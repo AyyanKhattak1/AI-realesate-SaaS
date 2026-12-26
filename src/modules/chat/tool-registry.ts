@@ -221,6 +221,30 @@ export const TOOL_NAMES = {
 
 export type ToolName = (typeof TOOL_NAMES)[keyof typeof TOOL_NAMES];
 
+const RESPONSE_PLAN_SPEECH_ACTS = new Set([
+  'greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results',
+]);
+const RESPONSE_PLAN_CONVERSATIONAL_FIELDS = ['clarification', 'acknowledgement', 'unavailableSubject', 'nextStep'] as const;
+
+/** Removes only contradictory conversational fields from a valid finalize_response discriminator. */
+export function normalizeFinalizeResponseInput(rawArgs: Record<string, unknown>): Record<string, unknown> {
+  const speechAct = rawArgs.speechAct;
+  if (typeof speechAct !== 'string' || !RESPONSE_PLAN_SPEECH_ACTS.has(speechAct)) return rawArgs;
+
+  const permittedFieldBySpeechAct: Partial<Record<string, typeof RESPONSE_PLAN_CONVERSATIONAL_FIELDS[number]>> = {
+    acknowledge: 'acknowledgement',
+    clarify: 'clarification',
+    explain_unverified: 'unavailableSubject',
+    offer_next_step: 'nextStep',
+  };
+  const permittedField = permittedFieldBySpeechAct[speechAct];
+  const normalized: Record<string, unknown> = { ...rawArgs };
+  for (const field of RESPONSE_PLAN_CONVERSATIONAL_FIELDS) {
+    if (field !== permittedField) delete normalized[field];
+  }
+  return normalized;
+}
+
 /**
  * Mutation tools that modify state or execute external business side effects.
  * Operations on these tools must be protected with uncertain-outcome and retry guards.

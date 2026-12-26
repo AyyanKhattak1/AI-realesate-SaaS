@@ -18,7 +18,7 @@ import { buildSystemInstructions, agencyInstructionConfigFromSettings, MAX_CUSTO
 // @ts-ignore - Node strip-types runtime requires .ts extension; tsc resolves it via allowImportingTsExtensions
 import { ConversationContext, stripSensitiveFields, isSensitiveField, normalizeSensitiveKey } from '../src/modules/chat/conversation-context.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension; tsc resolves it via allowImportingTsExtensions
-import { ToolRegistry, toolRegistry, TOOL_NAMES } from '../src/modules/chat/tool-registry.ts';
+import { normalizeFinalizeResponseInput, ToolRegistry, toolRegistry, TOOL_NAMES } from '../src/modules/chat/tool-registry.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension; tsc resolves it via allowImportingTsExtensions
 import { ToolExecutor, sanitizeServiceError } from '../src/modules/chat/tool-executor.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension; tsc resolves it via allowImportingTsExtensions
@@ -507,6 +507,34 @@ assert('response plan rejects acknowledge with nextStep', !responsePlanSchema.sa
 assert('response plan rejects offer_next_step with acknowledgement', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency', acknowledgement: 'request' }).success);
 assert('response plan rejects clarify without clarification', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'clarify' }).success);
 assert('response plan rejects present_results without evidence references', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'present_results' }).success);
+const productionContradiction = { version: 'response_plan@1', speechAct: 'offer_next_step', acknowledgement: 'request', nextStep: 'contact_agency' };
+const normalizedProductionContradiction = normalizeFinalizeResponseInput(productionContradiction);
+assert('production contradictory offer_next_step payload normalizes and passes unchanged schema', !('acknowledgement' in normalizedProductionContradiction) && responsePlanSchema.safeParse(normalizedProductionContradiction).success);
+const RESPONSE_PLAN_FIELDS_FOR_TEST = ['clarification', 'acknowledgement', 'unavailableSubject', 'nextStep'];
+const conversationalFieldBySpeechAct: Record<string, string | undefined> = {
+  greet: undefined, acknowledge: 'acknowledgement', clarify: 'clarification',
+  explain_unverified: 'unavailableSubject', offer_next_step: 'nextStep', present_results: undefined,
+};
+for (const [speechAct, permittedField] of Object.entries(conversationalFieldBySpeechAct)) {
+  const normalized = normalizeFinalizeResponseInput({
+    version: 'response_plan@1', speechAct, clarification: 'city', acknowledgement: 'thanks',
+    unavailableSubject: 'inventory', nextStep: 'search_properties', keepOtherInput: 'unchanged',
+  });
+  assert(`finalize normalizer retains only ${permittedField ?? 'no'} conversational field for ${speechAct}`,
+    conversationalFieldBySpeechAct[speechAct] === undefined
+      ? RESPONSE_PLAN_FIELDS_FOR_TEST.every((field) => !(field in normalized)) && normalized.keepOtherInput === 'unchanged'
+      : normalized[permittedField!] !== undefined && RESPONSE_PLAN_FIELDS_FOR_TEST.filter((field) => field !== permittedField).every((field) => !(field in normalized)) && normalized.keepOtherInput === 'unchanged');
+}
+const missingActInput = { version: 'response_plan@1', acknowledgement: 'request', nextStep: 'contact_agency' };
+assert('missing speechAct is not normalized or synthesized', normalizeFinalizeResponseInput(missingActInput) === missingActInput && !responsePlanSchema.safeParse(normalizeFinalizeResponseInput(missingActInput)).success);
+const unknownActInput = { version: 'response_plan@1', speechAct: 'unknown', acknowledgement: 'request', nextStep: 'contact_agency' };
+assert('unknown speechAct is not normalized and remains rejected', normalizeFinalizeResponseInput(unknownActInput) === unknownActInput && !responsePlanSchema.safeParse(normalizeFinalizeResponseInput(unknownActInput)).success);
+const unknownPlanField = normalizeFinalizeResponseInput({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency', unexpected: true });
+assert('normalizer preserves unknown fields so strict schema rejects them', 'unexpected' in unknownPlanField && !responsePlanSchema.safeParse(unknownPlanField).success);
+const validPlan = { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency' };
+assert('valid response plan remains unchanged by normalization', JSON.stringify(normalizeFinalizeResponseInput(validPlan)) === JSON.stringify(validPlan));
+const otherToolInput = { speechAct: 'offer_next_step', acknowledgement: 'request', nextStep: 'contact_agency' };
+assert('non-finalization tool validation does not normalize its input', !registry.validateToolInput(TOOL_NAMES.QUALIFY_LEAD, otherToolInput).success && 'acknowledgement' in otherToolInput);
 
 assert(
   'All registered tools include the response-plan boundary',
