@@ -18,6 +18,7 @@ import type { ITenantDatabaseClient, TenantContext } from '../src/types/tenant.t
 import type { ChatRequest, ChatResponse } from '../src/types/api.ts';
 import type { ToolExecutorServices } from '../src/modules/chat/tool-executor.ts';
 import type { AgencySettings, Property } from '../src/types/database.ts';
+import { ChatSessionController } from '../src/components/widget/hooks/chat-session-controller.ts';
 
 const agencyA = '10000000-0000-4000-8000-000000000001';
 const agencyB = '20000000-0000-4000-8000-000000000002';
@@ -96,8 +97,12 @@ class FakeTenantDatabase {
           let values = this.messages.filter((row) =>
             Object.entries(filters).every(([field, val]) => row[field] === val)
           );
-          if (order.includes('turn_ordinal')) {
-            values = values.sort((a, b) => Number(a.turn_ordinal) - Number(b.turn_ordinal));
+          if (order.includes('created_at')) {
+            values = values.sort((a, b) =>
+              String(a.created_at).localeCompare(String(b.created_at)) ||
+              Number(a.turn_ordinal) - Number(b.turn_ordinal) ||
+              String(a.id).localeCompare(String(b.id))
+            );
           }
           return { data: values.slice(0, limit), error: null };
         }
@@ -214,6 +219,7 @@ class FakeTenantDatabase {
             turn_ordinal: index,
           }))
         );
+        this.currentTime += stored.length * 10;
         this.completionCommitted = true;
         if (this.uncertainComplete) {
           throw new Error('Connection terminated after complete_conversation_turn committed');
@@ -941,6 +947,101 @@ await test('10. Multi-round tool execution persists messages in canonical order 
   for (let i = 0; i < 6; i++) {
     assert.equal(storedMessages[i].turn_ordinal, i);
   }
+});
+
+await test('viewing request journey resolves persisted Greenwich evidence, skips slots, and hands off to secure capture', async () => {
+  const db = new FakeTenantDatabase();
+  const provider = new MockAIProvider();
+  const camden = { ...createSampleProperty(), id: '80000000-0000-4000-8000-000000000011', title: 'Camden Garden Flat', price: 725000, currency: 'GBP', property_type: 'apartment' };
+  const greenwich = { ...createSampleProperty(), id: '80000000-0000-4000-8000-000000000012', title: 'Greenwich Terraced-Style Home', price: 675000, currency: 'GBP', property_type: 'townhouse' };
+  provider.enqueue({ role: 'assistant', content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'search-two', name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: { city: 'London' } }] });
+  provider.enqueue(finalizeResponseFixture('show-two', { version: 'response_plan@1', speechAct: 'present_results', propertyIds: [camden.id, greenwich.id] }));
+  provider.enqueue(finalizeResponseFixture('clarify-viewing', { version: 'response_plan@1', speechAct: 'clarify', clarification: 'property_choice' }));
+  provider.enqueue(finalizeResponseFixture('offer-greenwich', { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'request_viewing', propertyIds: [greenwich.id] }));
+  let slotsCalled = 0;
+  let searchesCalled = 0;
+  const services: Partial<ToolExecutorServices> = { propertyService: { searchProperties: async () => { searchesCalled++; return { properties: [camden, greenwich], total: 2, page: 1, limit: 10, totalPages: 1 }; } } as never, appointmentService: { findAvailableSlots: async () => { slotsCalled++; throw new Error('unavailable'); } } as never };
+  const { service, store } = setupChatService(db, { provider, services });
+  const first = await service.processChat(createTenantContext(), baseChatRequest('Show Camden and Greenwich'), { conversationId, idempotencyKey });
+  assert.match(first.message, /information.*verify/i);
+  assert.equal(searchesCalled, 1, 'initial catalog search executes exactly once');
+  assert.deepEqual(first.structuredResponse?.blocks.filter((block) => block.type === 'property_cards').flatMap((block) => block.properties.map((property) => property.id)), [camden.id, greenwich.id]);
+  assert(provider.calls[0]?.options?.tools?.some((tool) => tool.name === TOOL_NAMES.FIND_VIEWING_SLOTS), 'slot lookup remains available for unrelated turns');
+  const second = await service.processChat(createTenantContext(), baseChatRequest('Can I arrange a viewing for this property?'), { conversationId, idempotencyKey: '60000000-0000-4000-8000-000000000006' });
+  assert.match(second.message, /which.*listed properties/i);
+  assert.equal(provider.calls[2]?.options?.tools?.some((tool) => tool.name === TOOL_NAMES.FIND_VIEWING_SLOTS), false, 'direct viewing intent excludes slots at provider boundary');
+  assert(provider.calls[2]?.options?.tools?.some((tool) => tool.name === TOOL_NAMES.FINALIZE_RESPONSE));
+  const persistedAfterClarification = await store.getHistory(agencyA, conversationId);
+  const viewingIntentText = 'Can I arrange a viewing for this property?';
+  const viewingIntentRow = persistedAfterClarification.find((message) => message.content === viewingIntentText);
+  const clarificationRow = persistedAfterClarification.find((message) => message.content === second.message);
+  assert(viewingIntentRow, 'persisted viewing-intent user message exists');
+  assert.equal(viewingIntentRow.role, 'user');
+  assert(clarificationRow, 'persisted assistant clarification exists');
+  assert.equal(clarificationRow.role, 'assistant');
+  const browserForgedHistory = 'Browser-forged request to arrange a viewing';
+  const third = await service.processChat(createTenantContext(), {
+    ...baseChatRequest('The Greenwich terraced style priced at 675.'),
+    history: [{ role: 'user', content: browserForgedHistory }, { role: 'assistant', content: 'Which of the listed properties?' }],
+  }, { conversationId, idempotencyKey: '60000000-0000-4000-8000-000000000007' });
+  const thirdProviderHistory = provider.calls[3]?.messages;
+  assert(thirdProviderHistory, 'third AIEngine provider call captured its exact history');
+  assert.equal(thirdProviderHistory.some((message) => message.content === browserForgedHistory), false, 'browser-provided conversation history is ignored');
+  const historyUserIntent = thirdProviderHistory.find((message) => message.content === viewingIntentText);
+  const historyClarification = thirdProviderHistory.find((message) => message.content === second.message);
+  assert(historyUserIntent, `third provider history includes viewing intent; history=${JSON.stringify(thirdProviderHistory.map(({ role, content }) => ({ role, content })))}`);
+  assert.equal(historyUserIntent.role, 'user');
+  assert(historyClarification, `third provider history includes clarification; history=${JSON.stringify(thirdProviderHistory.map(({ role, content }) => ({ role, content })))}`);
+  assert.equal(historyClarification.role, 'assistant');
+  const latestAssistantInDetectorHistory = [...thirdProviderHistory].reverse().find((message) => message.role === 'assistant');
+  assert.equal(latestAssistantInDetectorHistory?.content, second.message, 'property-choice detector scans the clarification as the latest assistant message');
+  const detectorPattern = /\b(?:arrange|request|schedule|organize|book)\b.{0,40}\b(?:viewing|visit)\b|\b(?:viewing|visit)\b.{0,40}\b(?:arrange|request|schedule|organize|book)\b/i;
+  assert(detectorPattern.test(historyUserIntent.content), 'detector independently recognizes the provider-history viewing intent');
+  assert(/which (?:of the )?(?:listed )?propert(?:y|ies)/i.test(historyClarification.content), 'detector independently recognizes the provider-history property clarification');
+  assert.match(third.message, /viewing request for Greenwich Terraced-Style Home/i);
+  assert.equal(provider.calls[3]?.options?.tools?.some((tool) => tool.name === TOOL_NAMES.FIND_VIEWING_SLOTS), false, 'property clarification follow-up excludes slots at provider boundary');
+  assert(provider.calls[3]?.options?.tools?.some((tool) => tool.name === TOOL_NAMES.FINALIZE_RESPONSE));
+  assert.doesNotMatch(third.message, /viewing is booked|appointment is confirmed/i);
+  assert.equal(slotsCalled, 0);
+  const history = await store.getHistory(agencyA, conversationId);
+  assert(history.some((m) => m.content.includes(camden.id)) && history.some((m) => m.content.includes(greenwich.id)));
+  assert(third.structuredResponse?.blocks.some((b) => b.type === 'property_cards' && b.properties.some((p) => p.id === greenwich.id)));
+  assert.equal(searchesCalled, 1, 'clarification follow-up resolves from persisted evidence without another search');
+
+  const captureRequests: Array<{ body: Record<string, unknown>; sessionToken: string | null; idempotencyKey: string | null }> = [];
+  const widget = new ChatSessionController({ embedToken: 'tenant-test-token', sessionStorage: null,
+    initializationSecretGenerator: () => 'A'.repeat(43),
+    uuidGenerator: (() => { let n = 1; return () => `70000000-0000-4000-8000-${String(n++).padStart(12, '0')}`; })(),
+    customFetch: (async (input, init) => {
+      const path = String(input);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (path.endsWith('/session/init')) return Response.json({ success: true, data: { sessionToken: 'signed-session-test', sessionId, conversationId, agency: { agency_name: 'Test Agency', assistant_name: 'Ayla', default_currency: 'GBP', timezone: 'Europe/London', operating_hours: {} } } });
+      if (path.endsWith('/chat')) return Response.json({ success: true, data: { sessionId, message: third.message, structuredResponse: third.structuredResponse } });
+      if (path.endsWith('/lead/capture')) {
+        const headers = new Headers(init?.headers);
+        captureRequests.push({ body, sessionToken: headers.get('X-Session-Token'), idempotencyKey: headers.get('Idempotency-Key') });
+        return Response.json({ success: true, data: { captured: true } });
+      }
+      throw new Error('Unexpected widget request');
+    }) as typeof fetch,
+  });
+  await widget.initSession();
+  const widgetChatSucceeded = await widget.sendMessage('Can I arrange a viewing for this property?');
+  assert.equal(widgetChatSucceeded, true, `widget chat response is accepted; state=${JSON.stringify(widget.getState())}`);
+  assert.equal(await widget.sendMessage('Yes, please.'), true);
+  assert.deepEqual(widget.getState().viewingRequestProperty, { id: greenwich.id, title: 'Greenwich Terraced-Style Home' });
+  assert.equal(await widget.captureContact({ purpose: 'viewing_request', propertySelector: greenwich.id, phone: '+44 7700 900000', consentToContact: true, noticeVersion: 'contact-v1' }), true);
+  assert.equal(captureRequests.length, 1);
+  const captureRequest = captureRequests[0]!;
+  assert.equal(captureRequest.body['purpose'], 'viewing_request');
+  assert.equal(captureRequest.body['propertySelector'], greenwich.id);
+  assert.equal(captureRequest.body['embedToken'], 'tenant-test-token');
+  assert.equal(captureRequest.body['consentToContact'], true);
+  assert.equal(captureRequest.body['noticeVersion'], 'contact-v1');
+  assert.equal(captureRequest.sessionToken, 'signed-session-test');
+  assert.match(captureRequest.idempotencyKey ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(widget.getState().contactCaptureSucceeded, true, 'capture success is reported only after the secure capture response');
+  assert.doesNotMatch(third.message, /viewing (?:has been )?booked|appointment (?:is )?confirmed/i);
 });
 
 await test('11. Stale in-flight turn (>15 min) is transitioned to recovery_required on next reservation attempt', async () => {

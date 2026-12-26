@@ -267,6 +267,27 @@ export class AIEngine {
     // Add the new user message to context (initiates active turn)
     conversationContext.addUserMessage(userMessage);
 
+    // A request to arrange a viewing is a lead handoff, not an availability
+    // lookup. Keep the slot tool out of this turn's tool list so a failed
+    // appointment service cannot derail the viewing-request conversation.
+    const priorMessages = conversationContext.getMessages();
+    const latestAssistant = [...priorMessages].reverse().find((message) => message.role === 'assistant');
+    const latestAssistantText = latestAssistant?.content.toLowerCase() ?? '';
+    const hasPriorViewingIntent = priorMessages.some((message) => message.role === 'user' && /\b(?:arrange|request|schedule|organize|book)\b.{0,40}\b(?:viewing|visit)\b|\b(?:viewing|visit)\b.{0,40}\b(?:arrange|request|schedule|organize|book)\b/i.test(message.content));
+    const continuingViewingChoice = /which (?:of the )?(?:listed )?propert(?:y|ies)/i.test(latestAssistantText) &&
+      hasPriorViewingIntent;
+    const viewingRequestIntent = /\b(?:arrange|request|schedule|organize|book)\b.{0,40}\b(?:viewing|visit)\b|\b(?:viewing|visit)\b.{0,40}\b(?:arrange|request|schedule|organize|book)\b/i.test(userMessage);
+    const viewingRequestTurn = viewingRequestIntent || continuingViewingChoice;
+    const availableTools = toolRegistry.getToolDefinitions().filter((tool) =>
+      !viewingRequestTurn || tool.name !== TOOL_NAMES.FIND_VIEWING_SLOTS,
+    );
+    diagnose('provider_tool_policy', {
+      priorViewingIntentPresent: hasPriorViewingIntent,
+      propertyClarificationPresent: /which (?:of the )?(?:listed )?propert(?:y|ies)/i.test(latestAssistantText),
+      viewingRequestTurn,
+      viewingSlotsExcluded: !availableTools.some((tool) => tool.name === TOOL_NAMES.FIND_VIEWING_SLOTS),
+    });
+
     const toolActivity: ToolCallActivity[] = [];
     let resolvedResponse: ResolvedFactualResponse | null = null;
     let toolCallRounds = 0;
@@ -296,7 +317,7 @@ export class AIEngine {
       try {
         result = await this.provider.generateCompletion(messages, {
           systemPrompt,
-          tools: toolRegistry.getToolDefinitions(),
+          tools: availableTools,
           signal,
         });
       } catch (providerErr) {
@@ -397,6 +418,7 @@ export class AIEngine {
                   agencyId: context.agency.id,
                   agencySettings,
                   availabilityEnabled: this.executor.isAvailabilityEnabled,
+                  onReject: (diagnostic) => diagnose('response_plan_rejected', diagnostic),
                 })
               : null;
             if (resolved) {

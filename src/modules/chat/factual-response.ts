@@ -83,7 +83,14 @@ export function resolveFactualResponsePlan(params: {
   agencyId: string;
   agencySettings: AgencySettings;
   availabilityEnabled?: boolean;
+  onReject?: (diagnostic: { code: string; stage: string; verifiedPropertyEvidenceAvailable: boolean; referencedPropertyResolved: boolean }) => void;
 }): ResolvedFactualResponse | null {
+  let referencedPropertyResolved = false;
+  const reject = (code: string, stage: string, propertyIds?: readonly string[]) => {
+    params.onReject?.({ code, stage, verifiedPropertyEvidenceAvailable: params.context.getVerifiedPropertyEvidence([]).length > 0,
+      referencedPropertyResolved: propertyIds ? params.context.getVerifiedPropertyEvidence(propertyIds).length === propertyIds.length : referencedPropertyResolved });
+    return null;
+  };
   const plan = validateResponsePlan(params.rawPlan);
   if (!plan) return null;
 
@@ -93,7 +100,7 @@ export function resolveFactualResponsePlan(params: {
     plan.viewingSlotIds !== undefined ||
     (plan.speechAct === 'clarify' && plan.clarification === 'viewing_time') ||
     (plan.speechAct === 'offer_next_step' && plan.nextStep === 'request_viewing_times')
-  )) return null;
+  )) return reject('availability_disabled', 'availability_gate');
 
   const hasReferences = Boolean(
     plan.propertyIds || plan.comparisonPropertyIds || plan.inventoryFacets || plan.viewingSlotIds || plan.bookingStatus || plan.agencyInformation
@@ -102,20 +109,24 @@ export function resolveFactualResponsePlan(params: {
   const otherReferences = Boolean(plan.comparisonPropertyIds || plan.inventoryFacets || plan.viewingSlotIds || plan.bookingStatus || plan.agencyInformation);
   if ((plan.speechAct === 'present_results' && !hasReferences) ||
       (plan.speechAct !== 'present_results' && hasReferences &&
-       !(viewingRequestOffer && plan.propertyIds?.length === 1 && !otherReferences))) return null;
+       !(viewingRequestOffer && plan.propertyIds?.length === 1 && !otherReferences))) return reject('reference_shape_invalid', 'plan_shape', plan.propertyIds);
 
   const blocks: StructuredChatResponseBlock[] = [];
   if (plan.propertyIds) {
-    const properties = params.context.getCurrentTurnVerifiedPropertyEvidence(plan.propertyIds);
-    if (properties.length !== plan.propertyIds.length) return null;
-    if (properties.some((property) => property.evidence.agencyId !== params.agencyId)) return null;
+    // Property references may point to listings returned in earlier persisted
+    // turns. ConversationContext validates their provenance and tenant before
+    // returning them; IDs from the plan alone never authorize a property.
+    const properties = params.context.getVerifiedPropertyEvidence(plan.propertyIds);
+    if (properties.length !== plan.propertyIds.length) return reject('property_reference_unresolved', 'property_resolution', plan.propertyIds);
+    referencedPropertyResolved = true;
+    if (properties.some((property) => property.evidence.agencyId !== params.agencyId)) return reject('property_tenant_mismatch', 'property_resolution', plan.propertyIds);
     blocks.push({ type: 'property_cards', properties, partial: true });
   }
 
   const viewingProperty = plan.speechAct === 'offer_next_step' && plan.nextStep === 'request_viewing'
-    ? params.context.getCurrentTurnVerifiedPropertyEvidence(plan.propertyIds ?? [])
+    ? params.context.getVerifiedPropertyEvidence(plan.propertyIds ?? [])
     : [];
-  if (plan.nextStep === 'request_viewing' && viewingProperty.length !== 1) return null;
+  if (plan.nextStep === 'request_viewing' && viewingProperty.length !== 1) return reject('viewing_property_not_unique', 'viewing_property_resolution', plan.propertyIds);
 
   if (plan.inventoryFacets) {
     const snapshot = inventorySnapshot(params.context);

@@ -141,4 +141,27 @@ await test('deterministic assistant offers a viewing request only with one verif
   }), null);
 });
 
+await test('persisted earlier-turn property evidence resolves viewing plans and rejection diagnostics stay non-sensitive', () => {
+  const conversation = new ConversationContext('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sessionId);
+  conversation.addUserMessage('Show me Greenwich properties');
+  conversation.addAssistantMessage('', [{ id: 'old-search', name: 'search_properties', arguments: {} }]);
+  conversation.addToolResult('old-search', 'search_properties', { success: true, source: 'agency_catalog', data: { properties: [{
+    id: propertyId, title: 'Greenwich terraced style', description: null, listingType: 'sale', propertyType: 'townhouse', status: 'available', isDemoSample: false,
+    price: 675000, currency: 'GBP', rentalFrequency: null, bedrooms: 3, bathrooms: 2, areaValue: null, areaUnit: null, city: 'London', community: 'Greenwich', subCommunity: null, address: null, amenities: [], listingUrl: null, lastVerifiedAt: null, freshness: 'unknown',
+    evidence: { source: 'agency_catalog', agencyId, retrievedAt: '2026-12-01T00:00:00.000Z' },
+  }] } });
+  conversation.addAssistantMessage('Here are the listings.');
+  conversation.addUserMessage('The Greenwich terraced style priced at 675.');
+  let rejection: { code: string; stage: string; verifiedPropertyEvidenceAvailable: boolean; referencedPropertyResolved: boolean } | undefined;
+  const result = resolveFactualResponsePlan({ rawPlan: { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'request_viewing', propertyIds: [propertyId] }, context: conversation, agencyId, agencySettings: {} as AgencySettings, onReject: (value) => { rejection = value; } });
+  assert.match(result?.message ?? '', /viewing request for Greenwich terraced style/i);
+  assert.equal(result?.structuredResponse.blocks[0]?.type, 'property_cards');
+  const missing = resolveFactualResponsePlan({ rawPlan: { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'request_viewing', propertyIds: [browserPropertyId] }, context: new ConversationContext(agencyId, sessionId), agencyId, agencySettings: {} as AgencySettings, onReject: (value) => { rejection = value; } });
+  assert.equal(missing, null);
+  assert.equal(rejection?.code, 'property_reference_unresolved');
+  assert.equal(rejection?.stage, 'property_resolution');
+  assert.equal(rejection?.verifiedPropertyEvidenceAvailable, false);
+  assert.equal(rejection?.referencedPropertyResolved, false);
+});
+
 process.stdout.write(`Passed ${passed} viewing request widget tests.\n`);
