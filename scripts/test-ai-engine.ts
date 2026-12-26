@@ -26,7 +26,7 @@ import { AIEngine, MAX_TOOL_CALL_ROUNDS, createAIEngine } from '../src/modules/c
 // @ts-ignore - Node strip-types runtime requires .ts extension; tsc resolves it via allowImportingTsExtensions
 import { MockAIProvider } from '../src/providers/ai/mock-provider.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension
-import { apiChatResponseSchema } from '../src/lib/validation/chat-response.ts';
+import { apiChatResponseSchema, responsePlanSchema } from '../src/lib/validation/chat-response.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension
 import { projectRestoredChatMessages } from '../src/modules/chat/chat-response-history.ts';
 
@@ -498,6 +498,15 @@ console.log('\n=== 2. TOOL REGISTRY ===');
 
 const registry = new ToolRegistry();
 const definitions = registry.getToolDefinitions();
+const finalizeDefinition = definitions.find((definition) => definition.name === TOOL_NAMES.FINALIZE_RESPONSE);
+assert('finalize_response description explains mutually exclusive speech-act fields', Boolean(finalizeDefinition?.description.includes('exactly one approved speechAct') && /never combine acknowledgement and nextStep/i.test(finalizeDefinition.description)));
+assert('system instructions explain mutually exclusive response-plan fields', instructionsA.includes('exactly one approved speechAct') && instructionsA.includes('never combine acknowledgement and nextStep') && instructionsA.includes('omit acknowledgement'));
+assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
+assert('response plan accepts offer_next_step with nextStep', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency' }).success);
+assert('response plan rejects acknowledge with nextStep', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks', nextStep: 'contact_agency' }).success);
+assert('response plan rejects offer_next_step with acknowledgement', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency', acknowledgement: 'request' }).success);
+assert('response plan rejects clarify without clarification', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'clarify' }).success);
+assert('response plan rejects present_results without evidence references', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'present_results' }).success);
 
 assert(
   'All registered tools include the response-plan boundary',

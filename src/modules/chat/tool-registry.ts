@@ -384,8 +384,10 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
   {
     name: TOOL_NAMES.FINALIZE_RESPONSE,
     description:
-      'Finalize the visitor response using only approved speech-act keys and references to verified results. ' +
-      'Never put factual values, prose, or property data in this plan. Call this once after all requested service tools return.',
+      'Finalize the visitor response using exactly one approved speechAct and only fields permitted for that speechAct. ' +
+      'Never combine acknowledgement and nextStep: use offer_next_step with nextStep to acknowledge and suggest an action, omitting acknowledgement. ' +
+      'Use clarify with clarification, explain_unverified with unavailableSubject, and present_results only with valid evidence references returned by tools. ' +
+      'Do not include empty, null, or irrelevant optional fields. Never put factual values, prose, or property data in this plan. Call this once after all requested service tools return.',
     parameters: {
       type: 'object',
       description: 'Versioned response intent and server-resolved evidence references only.',
