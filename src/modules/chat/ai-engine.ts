@@ -35,6 +35,7 @@ import { buildSystemInstructions, agencyInstructionConfigFromSettings, type Agen
 import { toolRegistry, TOOL_NAMES, MUTATION_TOOLS, type ToolResult } from './tool-registry.ts';
 import { ToolExecutor, type ToolExecutorServices } from './tool-executor.ts';
 import { resolveFactualResponsePlan, safeFactualResponse, safeResponsePreservingBooking, type ResolvedFactualResponse } from './factual-response.ts';
+import { responsePlanSchema } from '../../lib/validation/chat-response.ts';
 
 // ============================================================================
 // ENGINE CONFIGURATION
@@ -49,6 +50,48 @@ const REGISTERED_TOOL_NAMES = new Set<string>(Object.values(TOOL_NAMES));
 const SAFE_PROVIDER_ERROR_CODES = new Set(['MISSING_API_KEY', 'AUTHENTICATION', 'RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'ABORTED', 'REQUEST_FAILED', 'INVALID_RESPONSE']);
 const SAFE_TOOL_RESULT_CODES = new Set(['INVALID_ARGUMENTS', 'NOT_FOUND', 'SERVICE_UNAVAILABLE', 'BOOKING_FAILED', 'LEAD_CAPTURE_FAILED', 'VALIDATION_ERROR', 'PREFERENCE_CONFLICT', 'DUPLICATE_CALL']);
 const safeToolName = (name: string) => REGISTERED_TOOL_NAMES.has(name) ? name : 'unknown_tool';
+const RESPONSE_PLAN_FIELDS = [
+  'version', 'speechAct', 'clarification', 'acknowledgement', 'unavailableSubject', 'nextStep',
+  'propertyIds', 'comparisonPropertyIds', 'inventoryFacets', 'viewingSlotIds', 'bookingStatus', 'agencyInformation',
+] as const;
+const RESPONSE_PLAN_FIELD_SET = new Set<string>(RESPONSE_PLAN_FIELDS);
+const SAFE_ZOD_ISSUE_CODES = new Set([
+  'invalid_type', 'unrecognized_keys', 'invalid_value', 'too_small', 'too_big', 'custom',
+  'invalid_union', 'invalid_format', 'not_multiple_of', 'other',
+]);
+
+function safeValueType(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (typeof value === 'object') return 'object';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return typeof value;
+  return 'other';
+}
+
+function safeFinalizeValidationDetails(rawArgs: unknown) {
+  const containerType = safeValueType(rawArgs);
+  const receivedEntries = rawArgs !== null && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+    ? Object.entries(rawArgs as Record<string, unknown>)
+    : [];
+  const receivedTopLevelFields = [...new Set(receivedEntries.map(([key]) => RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'))].sort();
+  const receivedFieldTypes = [...new Set(receivedEntries.map(([key, value]) => `${RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'}:${safeValueType(value)}`))].sort().slice(0, 16);
+  const parsed = responsePlanSchema.safeParse(rawArgs);
+  const issues = parsed.success ? [] : parsed.error.issues.slice(0, 16).map((issue) => ({
+    code: SAFE_ZOD_ISSUE_CODES.has(issue.code) ? issue.code : 'other',
+    path: issue.path.map((segment) => typeof segment === 'number'
+      ? 'index'
+      : RESPONSE_PLAN_FIELD_SET.has(String(segment)) ? String(segment) : 'unknown_field').slice(0, 8),
+  }));
+  return {
+    argumentType: containerType,
+    expectedTopLevelFields: [...RESPONSE_PLAN_FIELDS],
+    receivedTopLevelFields,
+    receivedFieldTypes,
+    issueCodes: [...new Set(issues.map((issue) => issue.code))],
+    issuePaths: issues.map((issue) => `${issue.code}:${issue.path.join('.') || 'root'}`),
+  };
+}
 
 // Preference updates mutate only the in-memory conversation state until the
 // atomic turn append, but still need duplicate-call protection within a batch.
@@ -342,6 +385,9 @@ export class AIEngine {
             const call = finalizeCalls[0];
             const validation = toolRegistry.validateToolInput(call.name, call.arguments);
             diagnose('finalize_response_validation', { inputValid: validation.success });
+            if (!validation.success) {
+              diagnose('finalize_response_input_rejected', safeFinalizeValidationDetails(call.arguments));
+            }
             const resolved = validation.success
               ? resolveFactualResponsePlan({
                   rawPlan: validation.data,

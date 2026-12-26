@@ -1261,6 +1261,42 @@ await assertAsync('AI diagnostics sanitize malformed finalize batches and unknow
   }
 });
 
+await assertAsync('AI diagnostics describe rejected finalize input without logging its values', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  const privateSentinel = 'PRIVATE_FINALIZE_ARGUMENT_SENTINEL';
+  try {
+    const provider = new MockAIProvider().enqueue({
+      content: '', finishReason: 'tool_calls', toolCalls: [{
+        id: 'safe-finalize-diag', name: TOOL_NAMES.FINALIZE_RESPONSE,
+        arguments: { version: 'response_plan@1', speechAct: 'clarify', unrecognizedPrivateField: privateSentinel },
+      }],
+    });
+    await createAIEngine(provider, makeServices()).processRequest({
+      conversationId: CONV_1,
+      userMessage: 'private visitor content sentinel',
+      agencySettings: mockAgencySettings,
+      conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1),
+      requestId: 'finalize-shape-test',
+    }, mockContextA);
+
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const rejected = events.find((event) => event.detail === 'finalize_response_input_rejected');
+    const paths = rejected?.issuePaths as string[] | undefined;
+    const fields = rejected?.receivedTopLevelFields as string[] | undefined;
+    const types = rejected?.receivedFieldTypes as string[] | undefined;
+    assert('rejected finalize input diagnostic records request correlation', rejected?.requestId === 'finalize-shape-test');
+    assert('rejected finalize input diagnostic records safe Zod codes and paths', Array.isArray(paths) && paths.includes('custom:clarification') && paths.includes('unrecognized_keys:root'));
+    assert('rejected finalize input diagnostic records expected and sanitized received fields', Array.isArray(rejected?.expectedTopLevelFields) && fields?.includes('speechAct') === true && fields.includes('unknown_field'));
+    assert('rejected finalize input diagnostic records container and safe value types', rejected?.argumentType === 'object' && types?.includes('speechAct:string') === true && types.includes('unknown_field:string'));
+    assert('rejected finalize input diagnostic excludes model values and visitor content', !lines.join('\n').includes(privateSentinel) && !lines.join('\n').includes('private visitor content sentinel'));
+    assert('invalid finalize input retains the existing safe fallback', events.some((event) => event.reason === 'invalid_finalize_response_input'));
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 await assertAsync('AI diagnostics replace unknown provider and tool result codes', async () => {
   const originalWarn = console.warn;
   const lines: string[] = [];
