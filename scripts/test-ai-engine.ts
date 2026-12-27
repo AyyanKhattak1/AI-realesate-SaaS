@@ -502,11 +502,39 @@ const finalizeDefinition = definitions.find((definition) => definition.name === 
 assert('finalize_response description explains mutually exclusive speech-act fields', Boolean(finalizeDefinition?.description.includes('exactly one approved speechAct') && /never combine acknowledgement and nextStep/i.test(finalizeDefinition.description)));
 assert('system instructions explain mutually exclusive response-plan fields', instructionsA.includes('exactly one approved speechAct') && instructionsA.includes('never combine acknowledgement and nextStep') && instructionsA.includes('omit acknowledgement'));
 assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
+for (const speechAct of ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] as const) {
+  const validByAct = {
+    greet: { version: 'response_plan@1', speechAct },
+    acknowledge: { version: 'response_plan@1', speechAct, acknowledgement: 'request' },
+    clarify: { version: 'response_plan@1', speechAct, clarification: 'general' },
+    explain_unverified: { version: 'response_plan@1', speechAct, unavailableSubject: 'inventory' },
+    offer_next_step: { version: 'response_plan@1', speechAct, nextStep: 'contact_agency' },
+    present_results: { version: 'response_plan@1', speechAct, propertyIds: ['11111111-1111-4111-8111-111111111111'] },
+  }[speechAct];
+  assert(`response plan accepts speechAct ${speechAct}`, responsePlanSchema.safeParse(validByAct).success);
+}
+for (const acknowledgement of ['requirements', 'thanks', 'request'] as const) {
+  assert(`response plan accepts acknowledgement ${acknowledgement}`, responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement }).success);
+}
+assert('response plan rejects a missing required acknowledgement', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge' }).success);
+assert('response plan rejects an invalid speechAct enum', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledging', acknowledgement: 'thanks' }).success);
+assert('response plan rejects an invalid acknowledgement enum', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'hello' }).success);
 assert('response plan accepts offer_next_step with nextStep', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency' }).success);
 assert('response plan rejects acknowledge with nextStep', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks', nextStep: 'contact_agency' }).success);
 assert('response plan rejects offer_next_step with acknowledgement', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency', acknowledgement: 'request' }).success);
 assert('response plan rejects clarify without clarification', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'clarify' }).success);
 assert('response plan rejects present_results without evidence references', !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'present_results' }).success);
+assert('response plan accepts present_results with a verified-property reference', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'present_results', propertyIds: ['11111111-1111-4111-8111-111111111111'] }).success);
+const viewingPlanInput = { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'request_viewing', propertyIds: ['11111111-1111-4111-8111-111111111111'] };
+const viewingPlanNormalized = normalizeFinalizeResponseInput(viewingPlanInput);
+assert('viewing offer normalization preserves exactly one property ID', JSON.stringify(viewingPlanNormalized.propertyIds) === JSON.stringify(viewingPlanInput.propertyIds) && responsePlanSchema.safeParse(viewingPlanNormalized).success);
+for (const propertyIds of [[], ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']]) {
+  assert(`viewing offer rejects ${propertyIds.length} property IDs`, !responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'request_viewing', propertyIds }).success);
+}
+const invalidActAfterNormalization = normalizeFinalizeResponseInput({ version: 'response_plan@1', speechAct: 'not_an_act', acknowledgement: 'thanks', inventoryFacets: true });
+assert('invalid speech act remains unchanged and rejected after normalization', invalidActAfterNormalization.speechAct === 'not_an_act' && !responsePlanSchema.safeParse(invalidActAfterNormalization).success);
+const missingVersionAfterNormalization = normalizeFinalizeResponseInput({ speechAct: 'acknowledge', acknowledgement: 'thanks', nextStep: 'contact_agency' });
+assert('missing version is not normalized away', !('version' in missingVersionAfterNormalization) && !responsePlanSchema.safeParse(missingVersionAfterNormalization).success);
 const productionContradiction = { version: 'response_plan@1', speechAct: 'offer_next_step', acknowledgement: 'request', nextStep: 'contact_agency' };
 const normalizedProductionContradiction = normalizeFinalizeResponseInput(productionContradiction);
 assert('production contradictory offer_next_step payload normalizes and passes unchanged schema', !('acknowledgement' in normalizedProductionContradiction) && responsePlanSchema.safeParse(normalizedProductionContradiction).success);
@@ -533,6 +561,8 @@ const unknownPlanField = normalizeFinalizeResponseInput({ version: 'response_pla
 assert('normalizer preserves unknown fields so strict schema rejects them', 'unexpected' in unknownPlanField && !responsePlanSchema.safeParse(unknownPlanField).success);
 const validPlan = { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'contact_agency' };
 assert('valid response plan remains unchanged by normalization', JSON.stringify(normalizeFinalizeResponseInput(validPlan)) === JSON.stringify(validPlan));
+const mixedProductionPlan = normalizeFinalizeResponseInput({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'request', nextStep: 'contact_agency', inventoryFacets: true, bookingStatus: true, agencyInformation: true });
+assert('valid speechAct removes contradictory legacy result flags before strict validation', responsePlanSchema.safeParse(mixedProductionPlan).success && !('inventoryFacets' in mixedProductionPlan) && !('bookingStatus' in mixedProductionPlan) && !('agencyInformation' in mixedProductionPlan));
 const otherToolInput = { speechAct: 'offer_next_step', acknowledgement: 'request', nextStep: 'contact_agency' };
 assert('non-finalization tool validation does not normalize its input', !registry.validateToolInput(TOOL_NAMES.QUALIFY_LEAD, otherToolInput).success && 'acknowledgement' in otherToolInput);
 

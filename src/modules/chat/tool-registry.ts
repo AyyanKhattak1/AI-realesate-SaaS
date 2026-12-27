@@ -242,6 +242,13 @@ export function normalizeFinalizeResponseInput(rawArgs: Record<string, unknown>)
   for (const field of RESPONSE_PLAN_CONVERSATIONAL_FIELDS) {
     if (field !== permittedField) delete normalized[field];
   }
+  if (speechAct !== 'present_results') {
+    const viewingOffer = speechAct === 'offer_next_step' && rawArgs.nextStep === 'request_viewing';
+    for (const field of ['comparisonPropertyIds', 'inventoryFacets', 'viewingSlotIds', 'bookingStatus', 'agencyInformation']) {
+      delete normalized[field];
+    }
+    if (!viewingOffer) delete normalized.propertyIds;
+  }
   return normalized;
 }
 
@@ -417,12 +424,12 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
       description: 'Versioned response intent and server-resolved evidence references only.',
       properties: {
         version: { type: 'string', enum: ['response_plan@1'] },
-        speechAct: { type: 'string', enum: ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] },
-        clarification: { type: 'string', enum: ['listing_intent', 'city', 'budget_currency', 'property_choice', 'viewing_time', 'contact_consent', 'general'] },
-        acknowledgement: { type: 'string', enum: ['requirements', 'thanks', 'request'] },
-        unavailableSubject: { type: 'string', enum: ['property_details', 'inventory', 'comparison', 'availability', 'booking', 'agency_information'] },
-        nextStep: { type: 'string', enum: ['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'request_viewing', 'contact_agency', 'clarify_requirements'] },
-        propertyIds: { type: 'array', maxItems: 20, items: { type: 'string', format: 'uuid' } },
+        speechAct: { type: 'string', description: 'Choose exactly one. Only include fields permitted for that act.', enum: ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] },
+        clarification: { type: 'string', description: 'Required only for clarify; omit for every other speechAct.', enum: ['listing_intent', 'city', 'budget_currency', 'property_choice', 'viewing_time', 'contact_consent', 'general'] },
+        acknowledgement: { type: 'string', description: 'Required only for acknowledge; omit for every other speechAct.', enum: ['requirements', 'thanks', 'request'] },
+        unavailableSubject: { type: 'string', description: 'Required only for explain_unverified; omit for every other speechAct.', enum: ['property_details', 'inventory', 'comparison', 'availability', 'booking', 'agency_information'] },
+        nextStep: { type: 'string', description: 'Required only for offer_next_step; omit for every other speechAct.', enum: ['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'request_viewing', 'contact_agency', 'clarify_requirements'] },
+        propertyIds: { type: 'array', description: 'For present_results, use only verified evidence IDs. For request_viewing, exactly one property ID is required.', maxItems: 20, items: { type: 'string', format: 'uuid' } },
         comparisonPropertyIds: { type: 'array', minItems: 2, maxItems: 4, items: { type: 'string', format: 'uuid' } },
         inventoryFacets: { type: 'boolean' },
         viewingSlotIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', format: 'uuid' } },

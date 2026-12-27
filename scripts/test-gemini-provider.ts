@@ -348,10 +348,24 @@ await test('registered tool schemas serialize with Gemini-compatible keywords an
   assert.equal(propertyIds?.maxItems, '4');
 
   const finalizeDeclaration = declarations.find((declaration) => declaration.name === TOOL_NAMES.FINALIZE_RESPONSE);
-  const finalizeParameters = finalizeDeclaration?.parameters as { properties?: Record<string, { enum?: string[] }>; required?: string[] } | undefined;
+  const finalizeParameters = finalizeDeclaration?.parameters as { properties?: Record<string, { enum?: string[] }>; required?: string[]; anyOf?: Array<{ properties?: Record<string, { enum?: string[] }>; required?: string[] }> } | undefined;
   assert.deepEqual(finalizeParameters?.properties?.version?.enum, ['response_plan@1']);
   assert.deepEqual(finalizeParameters?.properties?.speechAct?.enum, ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results']);
   assert.deepEqual(finalizeParameters?.required, ['version', 'speechAct']);
+  const finalizeProperties = finalizeParameters?.properties as Record<string, { description?: string }> | undefined;
+  assert.match(finalizeProperties?.acknowledgement?.description ?? '', /only for acknowledge/);
+  assert.match(finalizeProperties?.clarification?.description ?? '', /only for clarify/);
+  assert.match(finalizeProperties?.nextStep?.description ?? '', /only for offer_next_step/);
+  assert.match(finalizeProperties?.propertyIds?.description ?? '', /exactly one property ID/);
+});
+
+await test('Gemini function-call arguments for finalize_response serialize and parse without loss', async () => {
+  const args = { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'request' };
+  const capturedRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const provider = providerFor([mockGeminiCompletion(undefined, [{ name: 'finalize_response', args }])], capturedRequests);
+  const result = await provider.generateCompletion([{ role: 'user', content: 'Arrange a viewing.' }], { tools: new ToolRegistry().getToolDefinitions() });
+  assert.deepEqual(result.message.toolCalls?.[0]?.arguments, args);
+  assert.equal(result.message.toolCalls?.[0]?.name, 'finalize_response');
 });
 
 await test('systemPrompt and message.role === "system" are combined into systemInstruction', async () => {
