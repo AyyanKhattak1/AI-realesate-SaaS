@@ -89,7 +89,7 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
           '🏡 I\'m looking to buy a property',
           '🔑 I\'m looking to rent a property',
           '📅 I\'d like to arrange a viewing',
-        ].map((suggestion) => <button key={suggestion} type="button" onClick={() => void session.sendMessage(suggestion)} disabled={!session.agency || session.isSending || session.canRetry}>{suggestion}</button>)}
+        ].map((suggestion) => <button key={suggestion} type="button" onClick={() => { if (!session.isSending && !session.canRetry) void session.sendMessage(suggestion); }} disabled={session.isInitializing || session.isSending || session.canRetry || session.status === 'expired'}>{suggestion}</button>)}
       </div>}
 
       {session.isInitializing && (
