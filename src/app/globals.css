@@ -250,11 +250,14 @@ body {
 .uqab-message-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 18px 10px; scroll-behavior: smooth; scrollbar-color: #ccd5d0 transparent; scrollbar-width: thin; }
 .uqab-conversation-date { display: flex; align-items: center; gap: 10px; margin: 1px 0 17px; color: #9aa49f; font-size: 9px; letter-spacing: .13em; text-transform: uppercase; }
 .uqab-conversation-date::before, .uqab-conversation-date::after { height: 1px; flex: 1; background: #e6eae5; content: ''; }
-.uqab-welcome-card { position: relative; margin: 0 0 21px; padding: 18px 18px 17px; border: 1px solid #e8e6dc; border-radius: 3px 18px 18px 18px; background: #fff; box-shadow: 0 5px 18px rgb(32 51 44 / 3%); }
-.uqab-welcome-spark { position: absolute; top: 14px; right: 17px; color: var(--uqab-brand); font-size: 16px; }
-.uqab-welcome-eyebrow { margin: 0 24px 6px 0; color: #9b784e; font-size: 9px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-.uqab-welcome-card h2 { margin: 0; color: #293b36; font: 400 24px/1.2 Georgia, 'Times New Roman', serif; letter-spacing: -.025em; }
-.uqab-welcome-card > p:last-child { margin: 8px 0 0; color: #697973; font-size: 12px; line-height: 1.55; }
+.uqab-initial-welcome { gap: 0; margin-bottom: 12px; }
+.uqab-initial-welcome .uqab-message-bubble { padding: 9px 12px; }
+.uqab-initial-welcome .uqab-message-bubble p { margin: 0; white-space: pre-line; font-size: 12px; line-height: 1.5; }
+.uqab-welcome-actions { position: relative; z-index: 1; display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 7px; padding: 0 18px 10px; pointer-events: auto; }
+.uqab-welcome-actions button { min-height: 34px; padding: 6px 10px; border: 1px solid #dfe5df; border-radius: 18px; background: #fff; color: #3d5149; cursor: pointer; font-size: 11px; }
+.uqab-welcome-actions button:hover:not(:disabled) { border-color: var(--uqab-brand); background: #f3f7f4; }
+.uqab-welcome-actions button:focus-visible { outline: 3px solid #ddb773; outline-offset: 2px; }
+.uqab-welcome-actions button:disabled { cursor: not-allowed; opacity: .55; }
 .uqab-message-thread { display: flex; flex-direction: column; gap: 15px; }
 .uqab-message-row { display: flex; align-items: flex-end; gap: 8px; }
 .uqab-message-row.is-user { justify-content: flex-end; }

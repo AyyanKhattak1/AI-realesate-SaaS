@@ -41,12 +41,12 @@ export function MessageList({ assistantName, agencyName, agencyCurrency, dateLoc
   return (
     <div className="uqab-message-scroll" ref={scrollRef} onScroll={updateScrollPosition} role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text">
       <div className="uqab-conversation-date"><span>Today</span></div>
-      <div className="uqab-welcome-card">
-        <span className="uqab-welcome-spark" aria-hidden="true">✳</span>
-        <p className="uqab-welcome-eyebrow">A more personal property search</p>
-        <h2>Welcome to {agencyName}.</h2>
-        <p>{welcomeMessage ?? `${assistantName} can help you take the next step. What are you looking for?`}</p>
-      </div>
+      {messages.length === 0 && welcomeMessage && <div className="uqab-message-thread uqab-initial-welcome">
+        <article className="uqab-message-row is-assistant">
+          <span className="uqab-message-mark" aria-hidden="true">{assistantMonogram}</span>
+          <div className="uqab-message-stack"><div className="uqab-message-bubble"><p>{welcomeMessage}</p></div></div>
+        </article>
+      </div>}
       <div className="uqab-message-thread">
         {messages.map((message, index) => (
           <MessageItem
