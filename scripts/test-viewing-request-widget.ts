@@ -164,4 +164,26 @@ await test('persisted earlier-turn property evidence resolves viewing plans and 
   assert.equal(rejection?.referencedPropertyResolved, false);
 });
 
+await test('static welcome, suggestions, and optional contact form use the existing secure capture flow', async () => {
+  const widgetSource = await readFile(new URL('../src/components/widget/ChatWidget.tsx', import.meta.url), 'utf8');
+  const drawerSource = await readFile(new URL('../src/components/widget/ChatDrawer.tsx', import.meta.url), 'utf8');
+  const formSource = await readFile(new URL('../src/components/widget/ContactCaptureForm.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(widgetSource, /useGreeting\(/, 'opening the widget does not issue an AI greeting chat request');
+  assert.match(drawerSource, /Loading agency details/);
+  assert.doesNotMatch(drawerSource, /Welcome to \$\{presentation\?\.name \?\? agency\?\.agency_name \?\? 'your agency'/);
+  assert.match(drawerSource, /Welcome to \$\{configuredAgencyName\}/);
+  for (const suggestion of ['looking to buy a property', 'looking to rent a property', 'arrange a viewing']) assert(drawerSource.includes(suggestion));
+  assert.match(drawerSource, /session\.sendMessage\(suggestion\)/);
+  assert.match(drawerSource, /Leave your details/);
+  assert.match(drawerSource, /setContactFormOpen\(true\)/);
+  assert.match(drawerSource, /setContactFormOpen\(false\)/);
+  assert.match(formSource, /Full name<input required/);
+  assert.match(formSource, /Email address<input required type="email"/);
+  assert.match(formSource, /Phone number <span>\(optional\)<\/span><input type="tel"/);
+  assert.match(formSource, /consentToContact: true/);
+  assert.match(formSource, /CONTACT_CONSENT_NOTICE_TEXT/);
+  assert.match(formSource, /session\.captureContact\(/);
+  assert.match(formSource, /session\.contactCaptureSucceeded/);
+});
+
 process.stdout.write(`Passed ${passed} viewing request widget tests.\n`);

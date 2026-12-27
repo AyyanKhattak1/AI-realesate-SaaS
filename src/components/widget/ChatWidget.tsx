@@ -5,7 +5,6 @@ import Image from 'next/image';
 import { useChatSession } from './hooks/useChatSession.ts';
 import { resolveLogoUrl, resolveWidgetTheme } from './branding.ts';
 import { ChatDrawer } from './ChatDrawer.tsx';
-import { useGreeting } from './hooks/useGreeting.ts';
 import { ProactiveNotification } from './ProactiveNotification.tsx';
 import type { DemoBrandTheme } from '../../config/demo-themes.ts';
 
@@ -48,7 +47,6 @@ export function ChatWidget({ embedToken, brandingMode = 'server', tenantOrigin, 
   const [hostedParentOrigin, setHostedParentOrigin] = useState<string | null>(null);
   const [originHandshake, setOriginHandshake] = useState<'pending' | 'ready' | 'failed'>(embedded ? 'pending' : 'ready');
 
-  useGreeting({ session, open, embedToken, sessionStorage });
 
   const launcherRef = useRef<HTMLButtonElement>(null);
   const wasOpenRef = useRef(false);

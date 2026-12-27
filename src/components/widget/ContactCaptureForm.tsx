@@ -62,9 +62,9 @@ export function ContactCaptureForm({ agencyName, purpose = 'general_enquiry', pr
           </div>
           <p className="uqab-contact-copy">Your details are sent securely to {agencyName}; they are not added to the AI conversation.</p>
           {purpose === 'viewing_request' && <p className="uqab-contact-copy">Property: <strong>{propertyTitle ?? 'Selected property'}</strong>. The agency will confirm whether a viewing time is available.</p>}
-          <label>Name <span>(optional)</span><input autoComplete="name" maxLength={200} value={fullName} onChange={(event) => setFullName(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
-          <label>Phone<input required type="tel" autoComplete="tel" minLength={5} maxLength={32} value={phone} onChange={(event) => setPhone(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
-          <label>Email <span>(optional)</span><input type="email" autoComplete="email" maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
+          <label>Full name<input required autoComplete="name" maxLength={200} value={fullName} onChange={(event) => setFullName(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
+          <label>Email address<input required type="email" autoComplete="email" maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
+          <label>Phone number <span>(optional)</span><input type="tel" autoComplete="tel" minLength={phone.trim() ? 5 : undefined} maxLength={32} value={phone} onChange={(event) => setPhone(event.target.value)} disabled={session.isCapturingContact || session.canRetryContactCapture} /></label>
           <label>Preferred contact method
             <select value={channel} onChange={(event) => setChannel(event.target.value as typeof channel)} disabled={session.isCapturingContact || session.canRetryContactCapture}>
               <option value="any">Any method</option><option value="phone">Phone</option><option value="whatsapp">WhatsApp</option><option value="email">Email</option>

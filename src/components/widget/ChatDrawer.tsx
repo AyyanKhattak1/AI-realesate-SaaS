@@ -27,6 +27,7 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [contactFormOpen, setContactFormOpen] = useState(false);
   const agency = session.agency;
+  const configuredAgencyName = presentation?.name ?? agency?.agency_name;
   const assistant = presentation?.assistantName ?? agency?.assistant_name ?? 'Property assistant';
   const agencyLabel = presentation?.name ?? agencyName(agency);
   const hours = summarizeOperatingHours(agency?.operating_hours);
@@ -68,18 +69,28 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
         </details>
       )}
 
-      <MessageList
+      {!configuredAgencyName ? (
+        <div className="uqab-system-note" role="status"><span className="uqab-spinner" />Loading agency details…</div>
+      ) : <MessageList
         assistantName={assistant}
-        agencyName={agencyLabel}
+        agencyName={configuredAgencyName}
         agencyCurrency={agency?.default_currency || ''}
         dateLocale={dateLocale}
-        welcomeMessage={presentation?.welcomeMessage}
+        welcomeMessage={`👋 Hello! Welcome to ${configuredAgencyName}!\n\nI'm your virtual property assistant. 🏡\n\nWhether you're looking to buy, rent, or explore properties, I'm here to help you find the right place!\n\nHow can I help you today? 😊`}
         assistantMonogram={presentation?.monogram ?? 'U'}
         messages={session.messages}
         canRetry={session.canRetry}
         onRetry={session.retryLastMessage}
         onSelectViewingSlot={(slotId, label) => session.sendMessage(`Please book the verified viewing time ${label}.`, slotId)}
-      />
+      />}
+
+      {configuredAgencyName && session.messages.length === 0 && <div className="uqab-welcome-actions" aria-label="Suggested questions">
+        {[
+          '🏡 I\'m looking to buy a property',
+          '🔑 I\'m looking to rent a property',
+          '📅 I\'d like to arrange a viewing',
+        ].map((suggestion) => <button key={suggestion} type="button" onClick={() => void session.sendMessage(suggestion)} disabled={!session.agency || session.isSending || session.canRetry}>{suggestion}</button>)}
+      </div>}
 
       {session.isInitializing && (
         <div className="uqab-system-note" role="status"><span className="uqab-spinner" />Connecting to {agencyLabel}…</div>
@@ -115,7 +126,7 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
           onSubmit={session.sendMessage}
         />
         {enableContactCapture && <button className="uqab-contact-launch" type="button" onClick={() => setContactFormOpen(true)} disabled={!session.agency || session.isSending || session.viewingRequestProperty !== null}>
-          Request an agent follow-up <span aria-hidden="true">↗</span>
+          Leave your details <span aria-hidden="true">↗</span>
         </button>}
         <p className="uqab-privacy-note"><span aria-hidden="true">⌑</span> A private conversation with {agencyLabel}</p>
       </footer>
