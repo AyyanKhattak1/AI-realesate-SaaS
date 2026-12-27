@@ -65,6 +65,8 @@ export class ChatSessionController {
   #diagnosticSequence = 0;
   #activeDiagnostics = new Map<string, string>();
   #statusOwner: string | null = null;
+  #viewingRequestCapturePending = false;
+  #lastResolvedViewingAgreement: { offerMessageId: string; normalizedReply: string } | null = null;
 
   private diagnostic(operation: string, correlationId: string, event: string, fields: Record<string, string | number | boolean | null> = {}): void {
     try { console.info(JSON.stringify({ event: 'widget_request_diagnostic', operation, correlationId, detail: event, ...fields })); } catch { /* Diagnostics must not affect controller behavior. */ }
@@ -371,18 +373,49 @@ export class ChatSessionController {
     }
 
     const viewingOffer = this.#state.messages.at(-1);
-    if (viewingOffer?.role === 'assistant' && /would you like me to send a viewing request(?: for [^?]+)?\?/i.test(viewingOffer.content) &&
-        /^(?:yes(?:,? please)?|please do|sure(?:,? please)?|go ahead|i(?:'d| would) like that|that would be great)[.! ]*$/i.test(content)) {
+    const viewingAgreement = /^(?:yes|yeah|yep|sure)(?:[\s,]+please)?(?:[\s,]+(?:send|submit|make|raise) a viewing request(?: for .+)?)?[.! ]*$|^(?:please do|go ahead|i(?:'d| would) like that|that would be great)[.! ]*$/i.test(content);
+    const viewingOfferPresented = viewingOffer?.role === 'assistant' && /would you like me to send a viewing request(?: for [^?]+)?\?/i.test(viewingOffer.content);
+    this.diagnostic('viewing_offer_agreement', 'local', 'evaluated', {
+      viewingOfferPresented,
+      affirmativeViewingIntentDetected: viewingAgreement,
+    });
+    const normalizedAgreement = content.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+    const lastMessage = this.#state.messages.at(-1);
+    if (viewingAgreement && (this.#viewingRequestCapturePending || this.#state.contactCaptureSucceeded) && lastMessage?.role === 'user' && lastMessage.content.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === normalizedAgreement && this.#lastResolvedViewingAgreement?.normalizedReply === normalizedAgreement) {
+      this.diagnostic('viewing_offer_agreement', 'local', 'duplicate_ignored', { exactlyOneVerifiedPropertyResolved: true });
+      return true;
+    }
+    if (viewingOfferPresented && viewingAgreement) {
       const responseProperties = viewingOffer.structuredResponse?.blocks
         .filter((block) => block.type === 'property_cards')
         .flatMap((block) => block.properties);
-      const properties = responseProperties?.length ? responseProperties : viewingOffer.suggestedProperties ?? [];
-      const named = properties.filter((property) => viewingOffer.content.toLocaleLowerCase().includes(property.title.toLocaleLowerCase()));
-      const property = named.length === 1 ? named[0] : properties.length === 1 ? properties[0] : null;
-      if (!property) return false;
-      const message: WidgetMessage = { id: this.#uuid(), role: 'user', content, createdAt: this.#now(), status: 'sent' };
-      this.updateState({ messages: [...this.#state.messages, message], viewingRequestProperty: { id: property.id, title: property.title } });
-      return true;
+      const properties = responseProperties ?? [];
+      const normalizedReply = content.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const named = properties.filter((property) => {
+        const phrases = [property.title, property.community, property.city].filter((phrase): phrase is string => Boolean(phrase?.trim()));
+        return phrases.some((phrase) => {
+          const normalizedPhrase = phrase.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+          return normalizedPhrase.length > 2 && ` ${normalizedReply} `.includes(` ${normalizedPhrase} `);
+        });
+      });
+      const property = properties.length === 1 ? properties[0] : named.length === 1 ? named[0] : null;
+      if (!property) {
+        this.diagnostic('viewing_offer_agreement', 'local', 'capture_ineligible', { exactlyOneVerifiedPropertyResolved: false });
+        // Preserve the visitor's turn and let the existing server conversation
+        // ask which of the offered listings they mean; never guess locally.
+      } else {
+        const message: WidgetMessage = { id: this.#uuid(), role: 'user', content, createdAt: this.#now(), status: 'sent' };
+        if (this.#state.contactCaptureSucceeded && this.#state.viewingRequestProperty) {
+          const completedProperty = this.#state.viewingRequestProperty;
+          const confirmation: WidgetMessage = { id: this.#uuid(), role: 'assistant', content: `Your viewing request for ${completedProperty.title} was saved. The agency must confirm a time; it is not booked yet.`, createdAt: this.#now(), status: 'sent' };
+          this.updateState({ messages: [...this.#state.messages, confirmation], contactCaptureSucceeded: false, contactCaptureError: null, canRetryContactCapture: false });
+        }
+        this.#viewingRequestCapturePending = true;
+        this.#lastResolvedViewingAgreement = { offerMessageId: viewingOffer!.id, normalizedReply: normalizedAgreement };
+        this.updateState({ messages: [...this.#state.messages, message], viewingRequestProperty: { id: property.id, title: property.title } });
+        this.diagnostic('viewing_offer_agreement', 'local', 'capture_eligible', { exactlyOneVerifiedPropertyResolved: true });
+        return true;
+      }
     }
 
     // Guard: Require initialized session token
@@ -741,11 +774,21 @@ export class ChatSessionController {
     const idempotencyKey = this.#uuid();
     if (!ChatSessionController.uuidV4Pattern.test(idempotencyKey)) return false;
     const payload = { ...input };
+    const diagnosticId = this.beginDiagnostic('viewing_request_capture');
+    this.diagnostic('viewing_request_capture', diagnosticId, 'invoked', {
+      purpose: input.purpose ?? 'general_enquiry',
+      consentPresent: input.consentToContact === true,
+      exactlyOneVerifiedPropertyResolved: this.#state.viewingRequestProperty !== null,
+    });
     this.#lastContactTurn = { idempotencyKey, payload };
-    return this.#executeContactCapture(idempotencyKey, payload);
+    const succeeded = await this.#executeContactCapture(idempotencyKey, payload, diagnosticId);
+    this.endDiagnostic('viewing_request_capture', diagnosticId, succeeded);
+    return succeeded;
   }
 
   public dismissViewingRequest(): void {
+    this.#viewingRequestCapturePending = false;
+    this.#lastResolvedViewingAgreement = null;
     if (this.#state.viewingRequestProperty) this.updateState({ viewingRequestProperty: null });
   }
 
@@ -756,10 +799,19 @@ export class ChatSessionController {
       await this.initSession();
       if (!this.#sessionToken) return false;
     }
-    return this.#executeContactCapture(this.#lastContactTurn.idempotencyKey, this.#lastContactTurn.payload);
+    const diagnosticId = this.beginDiagnostic('viewing_request_capture');
+    this.diagnostic('viewing_request_capture', diagnosticId, 'invoked', {
+      purpose: this.#lastContactTurn.payload.purpose ?? 'general_enquiry',
+      consentPresent: this.#lastContactTurn.payload.consentToContact === true,
+      exactlyOneVerifiedPropertyResolved: this.#state.viewingRequestProperty !== null,
+      retry: true,
+    });
+    const succeeded = await this.#executeContactCapture(this.#lastContactTurn.idempotencyKey, this.#lastContactTurn.payload, diagnosticId);
+    this.endDiagnostic('viewing_request_capture', diagnosticId, succeeded);
+    return succeeded;
   }
 
-  async #executeContactCapture(idempotencyKey: string, payload: LeadContactCaptureInput): Promise<boolean> {
+  async #executeContactCapture(idempotencyKey: string, payload: LeadContactCaptureInput, viewingDiagnosticId?: string): Promise<boolean> {
     const url = this.#apiUrl('lead/capture');
     const diagnosticId = this.beginDiagnostic('lead_capture');
     this.diagnostic('lead_capture', diagnosticId, 'request_started', { overlaps: this.#activeDiagnostics.size > 1 });
@@ -778,6 +830,8 @@ export class ChatSessionController {
       }
       const json = await response.json() as ApiResponse<LeadContactCaptureResponse>;
       if (response.ok && json.success && json.data?.captured === true) {
+        if (payload.purpose === 'viewing_request') this.#viewingRequestCapturePending = false;
+        if (viewingDiagnosticId) this.diagnostic('viewing_request_capture', viewingDiagnosticId, 'confirmed', { succeeded: true });
         this.#lastContactTurn = null;
         this.updateState({ status: 'ready', isCapturingContact: false, contactCaptureSucceeded: true, contactCaptureError: null, canRetryContactCapture: false });
         this.endDiagnostic('lead_capture', diagnosticId, true);
@@ -792,10 +846,12 @@ export class ChatSessionController {
         ? json.error.message
         : 'Contact capture could not be confirmed. You can safely retry this request.';
       this.updateState({ status: expired ? 'expired' : 'ready', isCapturingContact: false, contactCaptureSucceeded: false, contactCaptureError: message, canRetryContactCapture: true });
+      if (viewingDiagnosticId) this.diagnostic('viewing_request_capture', viewingDiagnosticId, 'confirmed', { succeeded: false, httpStatus: response.status });
       this.endDiagnostic('lead_capture', diagnosticId, false);
       return false;
     } catch {
       this.updateState({ status: 'ready', isCapturingContact: false, contactCaptureSucceeded: false, contactCaptureError: 'Contact capture could not be confirmed. You can safely retry this request.', canRetryContactCapture: true });
+      if (viewingDiagnosticId) this.diagnostic('viewing_request_capture', viewingDiagnosticId, 'confirmed', { succeeded: false });
       this.endDiagnostic('lead_capture', diagnosticId, false);
       return false;
     }
