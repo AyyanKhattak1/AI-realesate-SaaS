@@ -506,7 +506,7 @@ const finalizeDefinition = definitions.find((definition) => definition.name === 
 assert('finalize_response description explains mutually exclusive speech-act fields', Boolean(finalizeDefinition?.description.includes('exactly one approved speechAct') && /never combine acknowledgement and nextStep/i.test(finalizeDefinition.description)));
 assert('system instructions explain mutually exclusive response-plan fields', instructionsA.includes('exactly one approved speechAct') && instructionsA.includes('never combine acknowledgement and nextStep') && instructionsA.includes('omit acknowledgement'));
 assert('clear property intent guidance rejects generic greeting', instructionsA.includes('Never use the generic greet speechAct after the visitor has expressed a clear property-related intent'));
-assert('broad buying or renting intent requires acknowledge without a second response act', instructionsA.includes('Broad buying/renting intent alone should use speechAct=acknowledge; it does not require a next question or nextStep'));
+assert('broad buying or renting intent selects its typed acknowledgement without a second response act', instructionsA.includes('Broad buying/renting intent alone should use speechAct=acknowledge with acknowledgement=buying or acknowledgement=renting, respectively; it does not require a next question or nextStep'));
 assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
 for (const speechAct of ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] as const) {
   const validByAct = {
@@ -1601,18 +1601,35 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
 });
 
 await assertAsync('buying intent orchestration handles the supplied acknowledgement fixture', async () => {
-  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'buy', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'requirements' } }] });
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'buy', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'buying' } }] });
   const context = new ConversationContext(AGENCY_A_ID, CONV_1);
   const originalWarn = console.warn; const logs: string[] = []; console.warn = (...args: unknown[]) => { logs.push(String(args[0])); };
   try {
     const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: "I'm looking to buy a property.", agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
     const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
     assert('buying validated speech act is acknowledge', plan?.succeeded === true && plan.speechAct === 'acknowledge');
-    assert('buying response acknowledges the visitor', /what you.re looking for/i.test(result.message));
+    assert('buying response specifically acknowledges buying intent', /help you find a property to buy/i.test(result.message));
+    assert('buying acknowledgement does not claim an inventory search or available properties', !/found properties|listings are available|searched the catalog/i.test(result.message));
     assert('buying visitor message reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content === "I'm looking to buy a property.") === true);
     assert('buying finalization-only fixture completed in one provider round', provider.calls.length === 1);
     provider.assertAllConsumed();
   } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('renting intent and existing acknowledgement categories render through AIEngine', async () => {
+  const cases = [
+    { id: 'rent-ack', message: 'I want to rent an apartment.', acknowledgement: 'renting', expected: /help you find a property to rent/i },
+    { id: 'requirements-ack', message: 'Here are my preferences.', acknowledgement: 'requirements', expected: /sharing what you.re looking for/i },
+    { id: 'thanks-ack', message: 'Thank you.', acknowledgement: 'thanks', expected: /welcome.*next step/i },
+    { id: 'request-ack', message: 'Please help me.', acknowledgement: 'request', expected: /understand your request/i },
+  ] as const;
+  for (const scenario of cases) {
+    const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: scenario.id, name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: scenario.acknowledgement } }] });
+    const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: scenario.message, agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    assert(`${scenario.acknowledgement} acknowledgement keeps its established renderer behavior`, scenario.expected.test(result.message));
+    if (scenario.acknowledgement === 'renting') assert('renting acknowledgement makes no unsupported inventory claim', !/found properties|listings are available|searched the catalog/i.test(result.message));
+    provider.assertAllConsumed();
+  }
 });
 
 await assertAsync('renting intent orchestration handles the supplied next-step fixture', async () => {

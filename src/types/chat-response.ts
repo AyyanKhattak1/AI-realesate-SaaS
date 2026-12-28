@@ -43,7 +43,7 @@ export interface ResponsePlan {
   version: typeof RESPONSE_PLAN_SCHEMA_VERSION;
   speechAct: ResponsePlanSpeechAct;
   clarification?: ResponsePlanClarification;
-  acknowledgement?: 'requirements' | 'thanks' | 'request';
+  acknowledgement?: 'requirements' | 'thanks' | 'request' | 'buying' | 'renting';
   unavailableSubject?: ResponsePlanSubject;
   nextStep?: ResponsePlanNextStep;
   propertyIds?: string[];

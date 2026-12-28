@@ -10,7 +10,7 @@ export const responsePlanSchema = z.object({
   version: z.literal('response_plan@1'),
   speechAct: z.enum(['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results']),
   clarification: z.enum(['listing_intent', 'city', 'budget_currency', 'property_choice', 'viewing_time', 'contact_consent', 'general']).optional(),
-  acknowledgement: z.enum(['requirements', 'thanks', 'request']).optional(),
+  acknowledgement: z.enum(['requirements', 'thanks', 'request', 'buying', 'renting']).optional(),
   unavailableSubject: z.enum(['property_details', 'inventory', 'comparison', 'availability', 'booking', 'agency_information']).optional(),
   nextStep: z.enum(['search_properties', 'try_different_filters', 'choose_property', 'request_viewing_times', 'request_viewing', 'contact_agency', 'clarify_requirements']).optional(),
   propertyIds: distinctIds(uuid, 20).optional(),
