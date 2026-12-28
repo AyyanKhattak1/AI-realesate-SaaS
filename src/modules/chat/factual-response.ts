@@ -34,6 +34,86 @@ function inventorySnapshot(context: ConversationContext): { facets: NonNullable<
   return null;
 }
 
+function latestSearchUnavailable(context: ConversationContext): boolean {
+  const messages = context.getActiveTurnMessages();
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== 'tool' || message.name !== 'search_properties') continue;
+    try {
+      const result = JSON.parse(message.content) as { success?: unknown; code?: unknown };
+      return result.success === false && result.code === 'SERVICE_UNAVAILABLE';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function failedSearchListingType(context: ConversationContext): 'sale' | 'rent' | undefined {
+  const messages = context.getActiveTurnMessages();
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== 'assistant' || !message.toolCalls) continue;
+    const searchCall = [...message.toolCalls].reverse().find((call) => call.name === 'search_properties');
+    if (!searchCall) continue;
+    const listingType = searchCall.arguments.listingType;
+    if (listingType === 'sale' || listingType === 'rent') return listingType;
+    break;
+  }
+  const preference = context.getLatestConversationPreferences().fields.listingType;
+  return preference.state === 'set' ? preference.value : undefined;
+}
+
+function unavailableSearchResponse(context: ConversationContext): ResolvedFactualResponse {
+  const listingType = failedSearchListingType(context);
+  const requestedListings = listingType === 'rent'
+    ? 'rental listings'
+    : listingType === 'sale'
+      ? 'properties for sale'
+      : 'current listings';
+  const structuredResponse = { version: 'chat_response@1' as const, blocks: [] };
+  return {
+    message: `I couldn’t verify ${requestedListings} for your search, so I can’t confirm any matches. If you’d like, share another search criterion and I can try again.`,
+    structuredResponse,
+  };
+}
+
+function hasVerifiedPropertyDetails(context: ConversationContext, propertyIds: readonly string[] | undefined): boolean {
+  if (!propertyIds?.length) return false;
+  const requested = new Set(propertyIds);
+  for (const message of context.getMessages()) {
+    if (message.role !== 'tool' || message.name !== 'get_property_details') continue;
+    try {
+      const result = JSON.parse(message.content) as {
+        success?: unknown;
+        source?: unknown;
+        data?: { property?: { id?: unknown } };
+      };
+      const id = result.data?.property?.id;
+      if (result.success === true && result.source === 'agency_catalog' && typeof id === 'string' && requested.has(id)) {
+        return context.getVerifiedPropertyEvidence([id]).length === 1;
+      }
+    } catch {
+      // Malformed detail results cannot make a response unrelated to search.
+    }
+  }
+  return false;
+}
+
+function planRespondsToUnavailableInventorySearch(
+  plan: ResponsePlan,
+  context: ConversationContext,
+): boolean {
+  if (plan.speechAct === 'explain_unverified') return plan.unavailableSubject === 'inventory';
+  if (plan.speechAct === 'offer_next_step') {
+    return plan.nextStep === 'search_properties' || plan.nextStep === 'try_different_filters';
+  }
+  if (plan.speechAct === 'present_results') {
+    return Boolean(plan.propertyIds?.length) && !hasVerifiedPropertyDetails(context, plan.propertyIds);
+  }
+  return false;
+}
+
 function renderSpeechAct(plan: ResponsePlan, viewingPropertyTitle?: string): string {
   switch (plan.speechAct) {
     case 'greet':
@@ -93,6 +173,13 @@ export function resolveFactualResponsePlan(params: {
   };
   const plan = validateResponsePlan(params.rawPlan);
   if (!plan) return null;
+
+  // A failed catalog call must not become a false result claim or a generic
+  // fallback. Keep this scoped to an unavailable search result in the active
+  // turn; successful empty searches retain their existing response behavior.
+  if (latestSearchUnavailable(params.context) && planRespondsToUnavailableInventorySearch(plan, params.context)) {
+    return unavailableSearchResponse(params.context);
+  }
 
   // The fixed demo runtime has no verified appointment service. Do not let a
   // model-selected speech act promise that a lookup can be performed.

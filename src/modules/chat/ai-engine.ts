@@ -59,6 +59,7 @@ const SAFE_ZOD_ISSUE_CODES = new Set([
   'invalid_type', 'unrecognized_keys', 'invalid_value', 'too_small', 'too_big', 'custom',
   'invalid_union', 'invalid_format', 'not_multiple_of', 'other',
 ]);
+type SafeDiagnosticValue = string | number | boolean | null | undefined | SafeDiagnosticValue[] | { [key: string]: SafeDiagnosticValue };
 
 function safeValueType(value: unknown): string {
   if (value === undefined) return 'undefined';
@@ -69,28 +70,33 @@ function safeValueType(value: unknown): string {
   return 'other';
 }
 
-function safeFinalizeValidationDetails(rawArgs: unknown) {
-  const containerType = safeValueType(rawArgs);
-  const receivedEntries = rawArgs !== null && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
-    ? Object.entries(rawArgs as Record<string, unknown>)
-    : [];
-  const receivedTopLevelFields = [...new Set(receivedEntries.map(([key]) => RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'))].sort();
-  const receivedFieldTypes = [...new Set(receivedEntries.map(([key, value]) => `${RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'}:${safeValueType(value)}`))].sort().slice(0, 16);
-  const parsed = responsePlanSchema.safeParse(rawArgs);
-  const issues = parsed.success ? [] : parsed.error.issues.slice(0, 16).map((issue) => ({
-    code: SAFE_ZOD_ISSUE_CODES.has(issue.code) ? issue.code : 'other',
-    path: issue.path.map((segment) => typeof segment === 'number'
-      ? 'index'
-      : RESPONSE_PLAN_FIELD_SET.has(String(segment)) ? String(segment) : 'unknown_field').slice(0, 8),
-  }));
-  return {
-    argumentType: containerType,
-    expectedTopLevelFields: [...RESPONSE_PLAN_FIELDS],
-    receivedTopLevelFields,
-    receivedFieldTypes,
-    issueCodes: [...new Set(issues.map((issue) => issue.code))],
-    issuePaths: issues.map((issue) => `${issue.code}:${issue.path.join('.') || 'root'}`),
-  };
+function safeFinalizeValidationDetails(input: unknown) {
+  try {
+    const receivedEntries = input !== null && typeof input === 'object' && !Array.isArray(input)
+      ? Object.entries(input as Record<string, unknown>)
+      : [];
+    const receivedTopLevelFields = [...new Set(receivedEntries.map(([key]) => RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'))].sort();
+    const receivedFieldTypes = [...new Set(receivedEntries.map(([key, value]) => `${RESPONSE_PLAN_FIELD_SET.has(key) ? key : 'unknown_field'}:${safeValueType(value)}`))].sort().slice(0, 16);
+    const parsed = responsePlanSchema.safeParse(input);
+    const issues = parsed.success ? [] : parsed.error.issues.slice(0, 16).map((issue) => ({
+      code: SAFE_ZOD_ISSUE_CODES.has(issue.code) ? issue.code : 'other',
+      path: issue.path.map((segment) => typeof segment === 'number'
+        ? 'index'
+        : RESPONSE_PLAN_FIELD_SET.has(String(segment)) ? String(segment) : 'unknown_field').slice(0, 8),
+    }));
+    return {
+      available: true,
+      argumentType: safeValueType(input),
+      expectedTopLevelFields: [...RESPONSE_PLAN_FIELDS],
+      receivedTopLevelFields,
+      receivedFieldTypes,
+      validationSucceeded: parsed.success,
+      issueCodes: [...new Set(issues.map((issue) => issue.code))],
+      issuePaths: issues.map((issue) => `${issue.code}:${issue.path.join('.') || 'root'}`),
+    };
+  } catch {
+    return { available: false, reason: 'diagnostic_inspection_failed' as const };
+  }
 }
 
 // Preference updates mutate only the in-memory conversation state until the
@@ -238,7 +244,7 @@ export class AIEngine {
     } = request;
     const diagnosticRequestId = request.requestId ?? 'unavailable';
     let fallbackReason: string | undefined;
-    const diagnose = (event: string, fields: Record<string, string | number | boolean | string[] | null> = {}) => {
+    const diagnose = (event: string, fields: Record<string, SafeDiagnosticValue> = {}) => {
       console.warn(JSON.stringify({ event: 'ai_engine_diagnostic', requestId: diagnosticRequestId, detail: event, ...fields }));
     };
     const selectFallback = (reason: string) => {
@@ -293,6 +299,8 @@ export class AIEngine {
     let toolCallRounds = 0;
     let maxRoundsReached = false;
     let lastUsage: EngineResponse['usage'] | undefined;
+    const precedingServiceToolNamesByRound: string[][] = [];
+    let failedServiceToolCallsBeforeFinalize = 0;
 
     // -----------------------------------------------------------------------
     // ORCHESTRATION LOOP
@@ -385,6 +393,9 @@ export class AIEngine {
           break;
         }
 
+        const currentServiceToolNames = toolCalls.filter((call) => call.name !== TOOL_NAMES.FINALIZE_RESPONSE).map((call) => safeToolName(call.name));
+        if (currentServiceToolNames.length > 0) precedingServiceToolNamesByRound.push(currentServiceToolNames);
+
         // The final response tool is a server boundary, not an executor action.
         const finalizeCalls = toolCalls.filter((call) => call.name === TOOL_NAMES.FINALIZE_RESPONSE);
         if (finalizeCalls.length > 0) {
@@ -405,13 +416,27 @@ export class AIEngine {
             conversationContext.addAssistantMessage('', toolCalls);
             toolCallRounds++;
             const call = finalizeCalls[0];
-            const normalizedArguments = normalizeFinalizeResponseInput(call.arguments);
-            const validation = toolRegistry.validateToolInput(call.name, normalizedArguments);
-            diagnose('finalize_response_validation', { inputValid: validation.success });
-            if (!validation.success) {
-              diagnose('finalize_response_input_rejected', safeFinalizeValidationDetails(call.arguments));
+            let normalizedArguments: Record<string, unknown> | undefined;
+            let validation: ReturnType<typeof toolRegistry.validateToolInput> | undefined;
+            let normalizationFailed = false;
+            try {
+              normalizedArguments = normalizeFinalizeResponseInput(call.arguments);
+              validation = toolRegistry.validateToolInput(call.name, normalizedArguments);
+            } catch {
+              normalizationFailed = true;
             }
-            const resolved = validation.success
+            diagnose('finalize_response_validation', { inputValid: validation?.success === true });
+            if (validation?.success !== true) {
+              diagnose('finalize_response_input_rejected', {
+                rawInput: safeFinalizeValidationDetails(call.arguments),
+                normalizedInput: normalizationFailed || normalizedArguments === undefined
+                  ? { available: false, reason: 'normalization_failed' }
+                  : safeFinalizeValidationDetails(normalizedArguments),
+                precedingServiceToolNamesByRound,
+                failedServiceToolCallsBeforeFinalize,
+              });
+            }
+            const resolved = validation?.success === true
               ? resolveFactualResponsePlan({
                   rawPlan: validation.data,
                   context: conversationContext,
@@ -422,7 +447,7 @@ export class AIEngine {
                 })
               : null;
             if (resolved) {
-              diagnose('response_plan_validation', { succeeded: true });
+              diagnose('response_plan_validation', { succeeded: true, speechAct: typeof normalizedArguments?.speechAct === 'string' ? normalizedArguments.speechAct : null });
               resolvedResponse = resolved;
               conversationContext.addToolResult(call.id, call.name, {
                 success: true, source: 'structured_response', data: resolved.structuredResponse,
@@ -432,7 +457,7 @@ export class AIEngine {
               conversationContext.addToolResult(call.id, call.name, {
                 success: false, error: 'The structured response plan was invalid or referenced unavailable evidence.', code: 'VALIDATION_ERROR',
               });
-              resolvedResponse = selectFallback(validation.success ? 'response_plan_rejected' : 'invalid_finalize_response_input');
+              resolvedResponse = selectFallback(validation?.success === true ? 'response_plan_rejected' : 'invalid_finalize_response_input');
             }
           } else {
             const serviceCalls = toolCalls.slice(0, -1);
@@ -522,6 +547,7 @@ export class AIEngine {
 
           const safeToolCode = toolResult.success ? null : SAFE_TOOL_RESULT_CODES.has(toolResult.code) ? toolResult.code : 'TOOL_FAILED';
           diagnose('tool_execution_result', { toolName: safeToolName(toolName), succeeded: toolResult.success, safeCode: safeToolCode });
+          if (!toolResult.success) failedServiceToolCallsBeforeFinalize++;
 
           // 3. Record activity
           toolActivity.push({

@@ -303,6 +303,33 @@ export function applyConversationPreferenceUpdate(params: {
     };
   }
 
+  // Listing type and property type are persisted as search constraints, not
+  // inferred from a bare conversational statement of buying/renting intent.
+  // Other concrete fields in the same update remain independently eligible.
+  const message = typeof currentUserMessage === 'string' ? currentUserMessage : '';
+  const explicitSearchRequest = /\b(?:search|find|show)\b[\s\S]{0,100}\b(?:properties|listings|homes?|apartments?|villas?|townhouses?|penthouses?|duplex(?:es)?|land|commercial|offices?)\b/i.test(message);
+  const broadIntentOnly = /\b(?:i(?:['’]m|\s+am)\s+looking\s+to\s+buy|i\s+want\s+to\s+buy|i(?:['’]m|\s+am)\s+interested\s+in\s+buying|i\s+want\s+to\s+rent|i(?:['’]m|\s+am)\s+looking\s+to\s+rent|i(?:['’]m|\s+am)\s+interested\s+in\s+renting)\b/i.test(message) && !explicitSearchRequest;
+  const concretePropertyTypeTerms: Partial<Record<NonNullable<NonNullable<typeof input.set>['propertyTypes']>[number], RegExp>> = {
+    villa: /\bvillas?\b/i,
+    townhouse: /\btownhouses?\b/i,
+    penthouse: /\bpenthouses?\b/i,
+    duplex: /\bduplex(?:es)?\b/i,
+    land: /\bland\b/i,
+    commercial: /\bcommercial\b/i,
+    office: /\boffices?\b/i,
+  };
+  const concreteBroadIntentTypes = input.set?.propertyTypes?.filter((type) => concretePropertyTypeTerms[type]?.test(message));
+  const setData = input.set && broadIntentOnly
+    ? { ...input.set, listingType: undefined, propertyTypes: concreteBroadIntentTypes?.length ? concreteBroadIntentTypes : undefined }
+    : input.set;
+  const clearData = broadIntentOnly
+    ? input.clear?.filter((field) => field !== 'listingType' && field !== 'propertyTypes')
+    : input.clear;
+  const hasSetPreference = Boolean(setData && Object.values(setData).some((value) => value !== undefined));
+  if (!hasSetPreference && (clearData?.length ?? 0) === 0) {
+    return { success: true, snapshot: cloneConversationPreferencesSnapshot(previousSnapshot), updatedFields: [], clearedFields: [] };
+  }
+
   const updatedAt = params.now && ISO_TIMESTAMP_CHECK(params.now)
     ? new Date(params.now).toISOString()
     : new Date().toISOString();
@@ -318,7 +345,7 @@ export function applyConversationPreferenceUpdate(params: {
   next.updatedAt = updatedAt;
 
   const clearedFields: ConversationPreferenceFieldKey[] = [];
-  for (const field of input.clear ?? []) {
+  for (const field of clearData ?? []) {
     const clearedState = { state: 'cleared' as const, provenance: { ...provenance } };
     switch (field) {
       case 'listingType': next.fields.listingType = clearedState; break;
@@ -335,7 +362,6 @@ export function applyConversationPreferenceUpdate(params: {
   }
 
   const updatedFields: ConversationPreferenceFieldKey[] = [];
-  const setData = input.set;
   if (setData) {
     if (setData.listingType !== undefined) {
       next.fields.listingType = { state: 'set', value: setData.listingType, provenance: { ...provenance } };

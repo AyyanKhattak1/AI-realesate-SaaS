@@ -303,7 +303,7 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
   },
   {
     name: TOOL_NAMES.GET_INVENTORY_FACETS,
-    description: 'Discovers cities, neighbourhoods, and property types with eligible inventory in this agency catalog. Counts are a snapshot, not individual listing evidence.',
+    description: 'For an actual property-search request, discovers cities, neighbourhoods, and property types with eligible inventory when that information is needed to guide or filter the search. Do not call for ordinary conversation or broad buying/renting intent alone. Counts are a snapshot, not individual listing evidence.',
     parameters: { type: 'object', description: 'No arguments. Uses the already-resolved agency catalog.', properties: {}, required: [] },
   },
   {
@@ -332,8 +332,8 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
   {
     name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES,
     description:
-      'Atomically sets or clears typed visitor property preferences in the conversation state. ' +
-      'Call this before search_properties whenever a visitor states, updates, replaces, or clears a preference. ' +
+      'Atomically sets or clears typed visitor search preferences in the conversation state. ' +
+      'Call only when a visitor supplies, changes, replaces, or clears an actual search constraint; broad buying/renting intent alone is not a preference update. When a preference changes as part of a search, call before search_properties. ' +
       'Requires an exact verbatim substring quote (max 300 characters) from the current visitor message.',
     parameters: {
       type: 'object',
@@ -343,7 +343,7 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
           type: 'object',
           description: 'Preference fields to set or replace (amenities and unsupported size, furnishing, sub-community, or max-bathroom filters are not saved preferences)',
           properties: {
-            listingType: { type: 'string', enum: ['sale', 'rent'], description: 'Buy (sale) or rent preference' },
+            listingType: { type: 'string', enum: ['sale', 'rent'], description: 'Persist listingType only when the visitor explicitly asks to search, find, or show listings with a sale or rental constraint. For example, “Show me apartments for rent” or “Find properties for sale” establishes a search constraint. Broad conversational statements such as “I want to rent an apartment” or “I\'m looking to buy” express intent only and must not independently trigger preference persistence.' },
             propertyTypes: {
               type: 'array',
               items: {
@@ -393,7 +393,7 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
   {
     name: TOOL_NAMES.QUALIFY_LEAD,
     description:
-      'Records or updates a prospect\'s lead qualification details, such as intent, budget, target areas, and timeline. ' +
+      'Records or updates meaningful lead qualification details, such as budget, target areas, and timeline. Do not call for buying/renting intent alone; use only when the visitor supplied additional qualification information or explicitly asked to begin qualification. ' +
       'Use update_conversation_preferences separately to maintain confirmed search constraints.',
     parameters: {
       type: 'object',

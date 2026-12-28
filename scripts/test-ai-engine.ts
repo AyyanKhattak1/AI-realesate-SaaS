@@ -29,6 +29,10 @@ import { MockAIProvider } from '../src/providers/ai/mock-provider.ts';
 import { apiChatResponseSchema, responsePlanSchema } from '../src/lib/validation/chat-response.ts';
 // @ts-ignore - Node strip-types runtime requires .ts extension
 import { projectRestoredChatMessages } from '../src/modules/chat/chat-response-history.ts';
+// @ts-ignore - Node strip-types runtime requires .ts extension
+import { createEmptyConversationPreferencesSnapshot } from '../src/modules/chat/conversation-preferences.ts';
+// @ts-ignore - Node strip-types runtime requires .ts extension
+import { resolveFactualResponsePlan } from '../src/modules/chat/factual-response.ts';
 
 import type { TenantContext } from '../src/types/tenant';
 import type { AgencySettings } from '../src/types/database';
@@ -501,6 +505,8 @@ const definitions = registry.getToolDefinitions();
 const finalizeDefinition = definitions.find((definition) => definition.name === TOOL_NAMES.FINALIZE_RESPONSE);
 assert('finalize_response description explains mutually exclusive speech-act fields', Boolean(finalizeDefinition?.description.includes('exactly one approved speechAct') && /never combine acknowledgement and nextStep/i.test(finalizeDefinition.description)));
 assert('system instructions explain mutually exclusive response-plan fields', instructionsA.includes('exactly one approved speechAct') && instructionsA.includes('never combine acknowledgement and nextStep') && instructionsA.includes('omit acknowledgement'));
+assert('clear property intent guidance rejects generic greeting', instructionsA.includes('Never use the generic greet speechAct after the visitor has expressed a clear property-related intent'));
+assert('broad buying or renting intent requires acknowledge without a second response act', instructionsA.includes('Broad buying/renting intent alone should use speechAct=acknowledge; it does not require a next question or nextStep'));
 assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
 for (const speechAct of ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] as const) {
   const validByAct = {
@@ -565,6 +571,15 @@ const mixedProductionPlan = normalizeFinalizeResponseInput({ version: 'response_
 assert('valid speechAct removes contradictory legacy result flags before strict validation', responsePlanSchema.safeParse(mixedProductionPlan).success && !('inventoryFacets' in mixedProductionPlan) && !('bookingStatus' in mixedProductionPlan) && !('agencyInformation' in mixedProductionPlan));
 const otherToolInput = { speechAct: 'offer_next_step', acknowledgement: 'request', nextStep: 'contact_agency' };
 assert('non-finalization tool validation does not normalize its input', !registry.validateToolInput(TOOL_NAMES.QUALIFY_LEAD, otherToolInput).success && 'acknowledgement' in otherToolInput);
+const preferenceDefinition = definitions.find((definition) => definition.name === TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES);
+const preferenceProperties = preferenceDefinition?.parameters.properties as Record<string, unknown> | undefined;
+const preferenceSet = preferenceProperties?.['set'] as { properties?: Record<string, { description?: string }> } | undefined;
+const preferenceListingDescription = preferenceSet?.properties?.['listingType']?.description ?? '';
+assert('broad renting intent does not independently persist listingType', preferenceListingDescription.includes('I want to rent an apartment') && preferenceListingDescription.includes('must not independently trigger preference persistence'));
+assert('broad buying intent does not independently persist listingType', preferenceListingDescription.includes("I'm looking to buy") && preferenceListingDescription.includes('express intent only'));
+assert('explicit rental search keeps listingType rent available', preferenceListingDescription.includes('Show me apartments for rent') && registry.validateToolInput(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'rent' }, evidenceQuote: 'Show me apartments for rent' }).success);
+assert('explicit sale search keeps listingType sale available', preferenceListingDescription.includes('Find properties for sale') && registry.validateToolInput(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'sale' }, evidenceQuote: 'Find properties for sale' }).success);
+assert('concrete property type, location, bedroom, and budget preferences remain persistable', registry.validateToolInput(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { propertyTypes: ['apartment'], city: 'London', minBedrooms: 2, budget: { maxPrice: 700000, currency: 'GBP' } }, evidenceQuote: 'two-bedroom apartment in London with budget GBP 700000' }).success);
 
 assert(
   'All registered tools include the response-plan boundary',
@@ -862,14 +877,14 @@ await assertAsync('get_inventory_facets dispatches structured facets from the pr
 
 await assertAsync('conversation preference update validates current-message evidence and persists an atomic snapshot', async () => {
   const conversationContext = new ConversationContext(AGENCY_A_ID, CONV_1);
-  conversationContext.addUserMessage('I want to rent a villa in London under GBP 400000 with at least 2 bathrooms.');
+  conversationContext.addUserMessage('Find rental villas in London under GBP 400000 with at least 2 bathrooms.');
   const executor = new ToolExecutor(makeServices());
   const invalid = await executor.execute(
     TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES,
     { set: { city: 'London' }, evidenceQuote: 'I want Paris' },
     mockContextA,
     undefined,
-    { sessionId: 'preference-evidence', conversationId: CONV_1, conversationContext, currentUserMessage: 'I want to rent a villa in London under GBP 400000 with at least 2 bathrooms.' }
+    { sessionId: 'preference-evidence', conversationId: CONV_1, conversationContext, currentUserMessage: 'Find rental villas in London under GBP 400000 with at least 2 bathrooms.' }
   );
   assert('  evidence absent from current message is rejected', !invalid.success && invalid.code === 'VALIDATION_ERROR');
   assert('  rejected update leaves all fields unset', conversationContext.getLatestConversationPreferences().fields.city.state === 'unset');
@@ -877,10 +892,10 @@ await assertAsync('conversation preference update validates current-message evid
   conversationContext.addAssistantMessage('', [{ id: 'preference-update', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
   const result = await executor.execute(
     TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES,
-    { set: { listingType: 'rent', propertyTypes: ['villa'], city: 'London', budget: { maxPrice: 400000, currency: 'GBP' }, minBathrooms: 2 }, evidenceQuote: 'I want to rent a villa in London under GBP 400000 with at least 2 bathrooms.' },
+    { set: { listingType: 'rent', propertyTypes: ['villa'], city: 'London', budget: { maxPrice: 400000, currency: 'GBP' }, minBathrooms: 2 }, evidenceQuote: 'Find rental villas in London under GBP 400000 with at least 2 bathrooms.' },
     mockContextA,
     undefined,
-    { sessionId: 'preference-evidence', conversationId: CONV_1, conversationContext, currentUserMessage: 'I want to rent a villa in London under GBP 400000 with at least 2 bathrooms.' }
+    { sessionId: 'preference-evidence', conversationId: CONV_1, conversationContext, currentUserMessage: 'Find rental villas in London under GBP 400000 with at least 2 bathrooms.' }
   );
   assert('  valid quote creates server-provenanced preferences', result.success && result.source === 'conversation_preferences');
   conversationContext.addToolResult('preference-update', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, result);
@@ -890,6 +905,106 @@ await assertAsync('conversation preference update validates current-message evid
   const restored = new ConversationContext(AGENCY_A_ID, CONV_1);
   restored.loadHistory(conversationContext.getMessages());
   assert('  snapshot reconstructs from persisted tool-result history', restored.getLatestConversationPreferences().fields.city.state === 'set');
+});
+
+await assertAsync('broad buying and renting intent does not persist listing or property type', async () => {
+  const messages = [
+    'I want to rent an apartment.',
+    "I'm looking to buy.",
+    "I'm looking to buy a property.",
+    'I want to buy a house.',
+    "I'm interested in renting an apartment.",
+  ];
+  for (const message of messages) {
+    const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+    const executor = new ToolExecutor(makeServices());
+    const inferred = message.includes('rent')
+      ? { listingType: 'rent' as const, propertyTypes: ['apartment' as const] }
+      : { listingType: 'sale' as const };
+    const result = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: inferred, evidenceQuote: message }, mockContextA, undefined, { sessionId: 'broad-intent', conversationId: CONV_1, conversationContext: context, currentUserMessage: message });
+    assert(`  broad intent is a successful no-op: ${message}`, result.success && context.getLatestConversationPreferences().fields.listingType.state === 'unset' && context.getLatestConversationPreferences().fields.propertyTypes.state === 'unset');
+  }
+});
+
+await assertAsync('broad rental intent cannot clear an established sale or property-type preference', async () => {
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const executor = new ToolExecutor(makeServices());
+  const initialMessage = 'Find properties for sale in London.';
+  context.addUserMessage(initialMessage);
+  context.addAssistantMessage('', [{ id: 'initial-sale', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+  const initial = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, {
+    set: { listingType: 'sale', propertyTypes: ['villa'] }, evidenceQuote: initialMessage,
+  }, mockContextA, undefined, {
+    sessionId: 'broad-clear', conversationId: CONV_1, conversationContext: context, currentUserMessage: initialMessage,
+  });
+  context.addToolResult('initial-sale', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, initial);
+
+  const broadMessage = 'I want to rent an apartment, and London would be ideal.';
+  context.addUserMessage(broadMessage);
+  context.addAssistantMessage('', [{ id: 'broad-clear', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+  const broad = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, {
+    set: { city: 'London' },
+    clear: ['listingType', 'propertyTypes'],
+    evidenceQuote: broadMessage,
+  }, mockContextA, undefined, {
+    sessionId: 'broad-clear', conversationId: CONV_1, conversationContext: context, currentUserMessage: broadMessage,
+  });
+  context.addToolResult('broad-clear', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, broad);
+  const fields = context.getLatestConversationPreferences().fields;
+  assert('broad intent filters set and clear fields while retaining established preferences', broad.success && fields.listingType.state === 'set' && fields.listingType.value === 'sale' && fields.propertyTypes.state === 'set' && fields.propertyTypes.value.includes('villa'));
+});
+
+await assertAsync('explicit sale and rental search requests persist listing and property types', async () => {
+  const cases = [
+    { message: 'Show me apartments for rent.', listingType: 'rent' as const },
+    { message: 'Find apartments for rent.', listingType: 'rent' as const },
+    { message: 'Find properties for sale.', listingType: 'sale' as const },
+  ];
+  for (const item of cases) {
+    const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+    context.addUserMessage(item.message);
+    context.addAssistantMessage('', [{ id: `explicit-${item.listingType}`, name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+    const result = await new ToolExecutor(makeServices()).execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: item.listingType, ...(item.listingType === 'rent' ? { propertyTypes: ['apartment' as const] } : {}) }, evidenceQuote: item.message }, mockContextA, undefined, { sessionId: 'explicit-search', conversationId: CONV_1, conversationContext: context, currentUserMessage: item.message });
+    context.addToolResult(`explicit-${item.listingType}`, TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, result);
+    const listing = context.getLatestConversationPreferences().fields.listingType;
+    assert(`  explicit search persists listingType ${item.listingType}`, result.success && listing.state === 'set' && listing.value === item.listingType);
+  }
+});
+
+await assertAsync('rejected broad-intent fields retain earlier preferences and allow later explicit updates', async () => {
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const executor = new ToolExecutor(makeServices());
+  const initialMessage = 'Find properties for sale in London.';
+  context.addUserMessage(initialMessage);
+  const initial = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'sale', city: 'London' }, evidenceQuote: initialMessage }, mockContextA, undefined, { sessionId: 'retention', conversationId: CONV_1, conversationContext: context, currentUserMessage: initialMessage });
+  context.addAssistantMessage('', [{ id: 'initial-preferences', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+  context.addToolResult('initial-preferences', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, initial);
+  const broad = 'I want to rent an apartment.';
+  context.addUserMessage(broad);
+  const ignored = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'rent', propertyTypes: ['apartment'] }, evidenceQuote: broad }, mockContextA, undefined, { sessionId: 'retention', conversationId: CONV_1, conversationContext: context, currentUserMessage: broad });
+  const retained = context.getLatestConversationPreferences();
+  const retainedListing = retained.fields.listingType;
+  const retainedListingValue = retainedListing.state === 'set' ? retainedListing.value : null;
+  assert('  broad intent leaves established listing type and location intact', ignored.success && retainedListingValue === 'sale' && retained.fields.city.state === 'set');
+  const later = 'Show me apartments for rent.';
+  context.addUserMessage(later);
+  context.addAssistantMessage('', [{ id: 'later-explicit', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+  const explicit = await executor.execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'rent', propertyTypes: ['apartment'] }, evidenceQuote: later }, mockContextA, undefined, { sessionId: 'retention', conversationId: CONV_1, conversationContext: context, currentUserMessage: later });
+  context.addToolResult('later-explicit', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, explicit);
+  const laterListing = context.getLatestConversationPreferences().fields.listingType;
+  const laterListingValue = laterListing.state === 'set' ? laterListing.value : null;
+  assert('  later explicit search updates preferences normally', explicit.success && laterListingValue === 'rent');
+});
+
+await assertAsync('broad-intent filtering preserves independent concrete preference updates', async () => {
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const message = 'I want to rent an apartment with two bedrooms.';
+  context.addUserMessage(message);
+  context.addAssistantMessage('', [{ id: 'mixed-update', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }]);
+  const result = await new ToolExecutor(makeServices()).execute(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, { set: { listingType: 'rent', propertyTypes: ['apartment'], minBedrooms: 2 }, evidenceQuote: message }, mockContextA, undefined, { sessionId: 'mixed-update', conversationId: CONV_1, conversationContext: context, currentUserMessage: message });
+  context.addToolResult('mixed-update', TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, result);
+  const snapshot = context.getLatestConversationPreferences();
+  assert('  unsupported listing/type are omitted while independent bedroom preference persists', result.success && snapshot.fields.listingType.state === 'unset' && snapshot.fields.propertyTypes.state === 'unset' && snapshot.fields.minBedrooms.state === 'set');
 });
 
 await assertAsync('failed preference update preserves earlier snapshot and clear preserves unrelated fields', async () => {
@@ -1337,7 +1452,7 @@ await assertAsync('AI diagnostics describe rejected finalize input without loggi
     const provider = new MockAIProvider().enqueue({
       content: '', finishReason: 'tool_calls', toolCalls: [{
         id: 'safe-finalize-diag', name: TOOL_NAMES.FINALIZE_RESPONSE,
-        arguments: { version: 'response_plan@1', speechAct: 'clarify', unrecognizedPrivateField: privateSentinel },
+        arguments: { version: 'response_plan@1', speechAct: 'clarify', nextStep: 'search_properties', unrecognizedPrivateField: privateSentinel },
       }],
     });
     await createAIEngine(provider, makeServices()).processRequest({
@@ -1350,18 +1465,102 @@ await assertAsync('AI diagnostics describe rejected finalize input without loggi
 
     const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     const rejected = events.find((event) => event.detail === 'finalize_response_input_rejected');
-    const paths = rejected?.issuePaths as string[] | undefined;
-    const fields = rejected?.receivedTopLevelFields as string[] | undefined;
-    const types = rejected?.receivedFieldTypes as string[] | undefined;
+    const rawInput = rejected?.rawInput as Record<string, unknown> | undefined;
+    const normalizedInput = rejected?.normalizedInput as Record<string, unknown> | undefined;
+    const rawPaths = rawInput?.issuePaths as string[] | undefined;
+    const normalizedPaths = normalizedInput?.issuePaths as string[] | undefined;
+    const fields = rawInput?.receivedTopLevelFields as string[] | undefined;
+    const types = rawInput?.receivedFieldTypes as string[] | undefined;
     assert('rejected finalize input diagnostic records request correlation', rejected?.requestId === 'finalize-shape-test');
-    assert('rejected finalize input diagnostic records safe Zod codes and paths', Array.isArray(paths) && paths.includes('custom:clarification') && paths.includes('unrecognized_keys:root'));
-    assert('rejected finalize input diagnostic records expected and sanitized received fields', Array.isArray(rejected?.expectedTopLevelFields) && fields?.includes('speechAct') === true && fields.includes('unknown_field'));
-    assert('rejected finalize input diagnostic records container and safe value types', rejected?.argumentType === 'object' && types?.includes('speechAct:string') === true && types.includes('unknown_field:string'));
+    assert('raw finalize diagnostic records safe Zod codes and paths', rawInput?.available === true && Array.isArray(rawPaths) && rawPaths.includes('custom:clarification') && rawPaths.includes('unrecognized_keys:root'));
+    assert('normalized finalize diagnostic is labelled separately and records validation', normalizedInput?.available === true && normalizedInput.validationSucceeded === false && Array.isArray(normalizedPaths) && normalizedPaths.includes('custom:clarification'));
+    assert('raw non-offer input reports its extraneous nextStep', rawPaths?.includes('custom:nextStep') === true);
+    assert('normalized non-offer input removes the extraneous nextStep before validation', normalizedPaths?.includes('custom:nextStep') === false && (normalizedInput?.receivedTopLevelFields as string[] | undefined)?.includes('nextStep') === false);
+    assert('rejected finalize diagnostic records expected and sanitized raw fields', Array.isArray(rawInput?.expectedTopLevelFields) && fields?.includes('speechAct') === true && fields.includes('unknown_field'));
+    assert('rejected finalize diagnostic records raw container and safe value types', rawInput?.argumentType === 'object' && types?.includes('speechAct:string') === true && types.includes('unknown_field:string'));
     assert('rejected finalize input diagnostic excludes model values and visitor content', !lines.join('\n').includes(privateSentinel) && !lines.join('\n').includes('private visitor content sentinel'));
     assert('invalid finalize input retains the existing safe fallback', events.some((event) => event.reason === 'invalid_finalize_response_input'));
   } finally {
     console.warn = originalWarn;
   }
+});
+
+await assertAsync('invalid finalization after a failed service call logs safe prior-round details', async () => {
+  const privateVisitor = 'VISITOR_PRIVATE_SENTINEL';
+  const privateArgument = 'ARGUMENT_PRIVATE_SENTINEL';
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'blocked-pref', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: { set: { city: 'London' }, evidenceQuote: 'London' } }] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'bad-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'clarify', unrecognizedPrivateField: privateArgument } }] });
+  const engine = createAIEngine(provider, makeServices());
+  const executor = (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor;
+  executor.execute = async () => ({ success: false, error: 'blocked by test interceptor', code: 'SERVICE_UNAVAILABLE' });
+  const originalWarn = console.warn; const lines: string[] = []; console.warn = (...args: unknown[]) => { lines.push(String(args[0])); };
+  try {
+    const response = await engine.processRequest({ conversationId: CONV_1, userMessage: privateVisitor, agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const rejected = events.find((event) => event.detail === 'finalize_response_input_rejected');
+    assert('malformed finalize input uses the expected fallback', events.some((event) => event.detail === 'fallback_selected' && event.reason === 'invalid_finalize_response_input') && response.message.length > 0);
+    const rawInput = rejected?.rawInput as Record<string, unknown> | undefined;
+    const normalizedInput = rejected?.normalizedInput as Record<string, unknown> | undefined;
+    assert('rejection diagnostic records raw safe issue codes and paths', rawInput?.available === true && Array.isArray(rawInput.issueCodes) && (rawInput.issueCodes as string[]).includes('custom') && Array.isArray(rawInput.issuePaths) && (rawInput.issuePaths as string[]).includes('custom:clarification'));
+    assert('rejection diagnostic records separately labelled normalized issue details', normalizedInput?.available === true && normalizedInput.validationSucceeded === false && Array.isArray(normalizedInput.issuePaths) && (normalizedInput.issuePaths as string[]).includes('custom:clarification'));
+    assert('rejection diagnostic records safe fields and value types', Array.isArray(rawInput?.receivedTopLevelFields) && (rawInput.receivedTopLevelFields as string[]).includes('unknown_field') && Array.isArray(rawInput?.receivedFieldTypes) && (rawInput.receivedFieldTypes as string[]).includes('unknown_field:string'));
+    assert('rejection diagnostic records preceding tool rounds and failed service count', JSON.stringify(rejected?.precedingServiceToolNamesByRound) === JSON.stringify([[TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES]]) && rejected?.failedServiceToolCallsBeforeFinalize === 1);
+    assert('diagnostics omit raw arguments and visitor content', !lines.join('\n').includes(privateArgument) && !lines.join('\n').includes(privateVisitor));
+    provider.assertAllConsumed();
+  } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('finalization diagnostics distinguish missing steps and missing or invalid speech acts', async () => {
+  const cases = [
+    { label: 'offer_next_step without nextStep', arguments: { version: 'response_plan@1', speechAct: 'offer_next_step' }, expectedPath: 'custom:nextStep' },
+    { label: 'missing speechAct', arguments: { version: 'response_plan@1', nextStep: 'search_properties' }, expectedPath: 'invalid_value:speechAct' },
+    { label: 'invalid speechAct', arguments: { version: 'response_plan@1', speechAct: 'not_an_act', nextStep: 'search_properties' }, expectedPath: 'invalid_value:speechAct' },
+  ];
+  for (const item of cases) {
+    const originalWarn = console.warn;
+    const lines: string[] = [];
+    console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+    try {
+      const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'bad-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: item.arguments }] });
+      await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'safe synthetic test turn', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+      const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      const rejected = events.find((event) => event.detail === 'finalize_response_input_rejected');
+      const rawInput = rejected?.rawInput as Record<string, unknown> | undefined;
+      const normalizedInput = rejected?.normalizedInput as Record<string, unknown> | undefined;
+      assert(`${item.label}: raw validation failure is reported`, rawInput?.available === true && rawInput.validationSucceeded === false && (rawInput.issuePaths as string[]).includes(item.expectedPath));
+      assert(`${item.label}: normalized validation failure is reported separately`, normalizedInput?.available === true && normalizedInput.validationSucceeded === false && (normalizedInput.issuePaths as string[]).includes(item.expectedPath));
+      assert(`${item.label}: fallback remains invalid_finalize_response_input`, events.some((event) => event.reason === 'invalid_finalize_response_input'));
+      provider.assertAllConsumed();
+    } finally { console.warn = originalWarn; }
+  }
+});
+
+await assertAsync('normalization failure is reported without fabricated normalized validation details', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  try {
+    const privateSentinel = 'PRIVATE_PROXY_FINALIZE_VALUE';
+    const throwingArguments = new Proxy({ version: 'response_plan@1', speechAct: 'greet' }, {
+      get(target, property, receiver) {
+        if (property === 'speechAct') throw new Error(privateSentinel);
+        return Reflect.get(target, property, receiver);
+      },
+      ownKeys() { throw new Error(privateSentinel); },
+    });
+    const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'bad-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: throwingArguments }] });
+    await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'safe synthetic test turn', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const rejected = events.find((event) => event.detail === 'finalize_response_input_rejected');
+    const rawInput = rejected?.rawInput as Record<string, unknown> | undefined;
+    const normalizedInput = rejected?.normalizedInput as Record<string, unknown> | undefined;
+    assert('normalization failure retains safe raw diagnostic availability status', rawInput?.available === false && rawInput.reason === 'diagnostic_inspection_failed');
+    assert('normalization failure does not fabricate normalized validation', normalizedInput?.available === false && normalizedInput.reason === 'normalization_failed');
+    assert('normalization failure uses the existing safe fallback', events.some((event) => event.reason === 'invalid_finalize_response_input'));
+    assert('normalization exception details are not logged', !lines.join('\n').includes(privateSentinel));
+    provider.assertAllConsumed();
+  } finally { console.warn = originalWarn; }
 });
 
 await assertAsync('AI diagnostics replace unknown provider and tool result codes', async () => {
@@ -1399,6 +1598,99 @@ await assertAsync('AI diagnostics replace unknown provider and tool result codes
   } finally {
     console.warn = originalWarn;
   }
+});
+
+await assertAsync('buying intent orchestration handles the supplied acknowledgement fixture', async () => {
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'buy', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'requirements' } }] });
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const originalWarn = console.warn; const logs: string[] = []; console.warn = (...args: unknown[]) => { logs.push(String(args[0])); };
+  try {
+    const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: "I'm looking to buy a property.", agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+    const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
+    assert('buying validated speech act is acknowledge', plan?.succeeded === true && plan.speechAct === 'acknowledge');
+    assert('buying response acknowledges the visitor', /what you.re looking for/i.test(result.message));
+    assert('buying visitor message reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content === "I'm looking to buy a property.") === true);
+    assert('buying finalization-only fixture completed in one provider round', provider.calls.length === 1);
+    provider.assertAllConsumed();
+  } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('renting intent orchestration handles the supplied next-step fixture', async () => {
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'rent', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'search_properties' } }] });
+  const originalWarn = console.warn; const logs: string[] = []; console.warn = (...args: unknown[]) => { logs.push(String(args[0])); };
+  try {
+    const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'I want to rent an apartment.', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
+    assert('renting validated speech act is offer_next_step', plan?.succeeded === true && plan.speechAct === 'offer_next_step');
+    assert('renting response advances to property search', /search the agency catalog/i.test(result.message));
+    assert('renting visitor message reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content === 'I want to rent an apartment.') === true);
+    assert('renting finalization-only fixture completed in one provider round', provider.calls.length === 1);
+    provider.assertAllConsumed();
+  } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('ordinary greeting still validates and renders greet', async () => {
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'greet', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'greet' } }] });
+  const originalWarn = console.warn; const logs: string[] = []; console.warn = (...args: unknown[]) => { logs.push(String(args[0])); };
+  try {
+    const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'Hello, how are you?', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
+    assert('greeting validated speech act is greet', plan?.succeeded === true && plan.speechAct === 'greet');
+    assert('greeting response remains available', /how can i help/i.test(result.message));
+    provider.assertAllConsumed();
+  } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('previously supplied preferences reach provider and are not re-asked', async () => {
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'prefs', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'offer_next_step', nextStep: 'search_properties' } }] });
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  context.loadHistory([{ role: 'user', content: 'I want to buy a two-bedroom home in London with a budget of £600,000.' }]);
+  const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'Please continue with those preferences.', agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+  assert('preference history reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content.includes('two-bedroom home in London')));
+  assert('response does not ask again for intent, city, or budget', !/buy or rent|which city|what.*budget/i.test(result.message));
+  assert('response advances to search', /search the agency catalog/i.test(result.message));
+  provider.assertAllConsumed();
+});
+
+await assertAsync('explicit search preferences remain persistable before search', async () => {
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'set-prefs', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: { set: { listingType: 'sale', propertyTypes: ['villa'], city: 'London' }, evidenceQuote: 'buy a villa in London' } }] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'prefs-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'requirements' } }] });
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const engine = createAIEngine(provider, makeServices()); const executed: string[] = [];
+  const executor = (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor;
+  const original = executor.execute.bind(executor); executor.execute = async (...args) => { executed.push(String(args[0])); return original(...args); };
+  await engine.processRequest({ conversationId: CONV_1, userMessage: 'I want to buy a villa in London.', agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+  assert('explicit preference update executed', executed.includes(TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES));
+  assert('preference update result returned before finalization', provider.calls.length === 2 && provider.calls[1]?.messages.some((item) => item.role === 'tool' && item.name === TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES));
+  provider.assertAllConsumed();
+});
+
+await assertAsync('genuine property search keeps inventory discovery and search available', async () => {
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [
+      { id: 'facets', name: TOOL_NAMES.GET_INVENTORY_FACETS, arguments: {} },
+      { id: 'search', name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: { city: 'London', listingType: 'sale', propertyType: 'villa' } },
+    ] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'search-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'present_results', propertyIds: [MOCK_PROPERTY.id] } }] });
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1); const engine = createAIEngine(provider, makeServices()); const executed: string[] = [];
+  const executor = (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor;
+  const original = executor.execute.bind(executor); executor.execute = async (...args) => { executed.push(String(args[0])); return original(...args); };
+  await engine.processRequest({ conversationId: CONV_1, userMessage: 'Find sale villas in London.', agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+  assert('genuine search executes facets and property search', executed.includes(TOOL_NAMES.GET_INVENTORY_FACETS) && executed.includes(TOOL_NAMES.SEARCH_PROPERTIES));
+  provider.assertAllConsumed();
+});
+
+await assertAsync('meaningful qualification details remain eligible for lead qualification', async () => {
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'qualify', name: TOOL_NAMES.QUALIFY_LEAD, arguments: { intent: 'buy', budgetMax: 700000, currency: 'GBP', timeline: 'within six months' } }] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'qualify-final', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'requirements' } }] });
+  const engine = createAIEngine(provider, makeServices()); const executed: string[] = [];
+  const executor = (engine as unknown as { executor: { execute: (...args: unknown[]) => Promise<unknown> } }).executor;
+  const original = executor.execute.bind(executor); executor.execute = async (...args) => { executed.push(String(args[0])); return original(...args); };
+  await engine.processRequest({ conversationId: CONV_1, userMessage: 'I am buying, my budget is GBP 700000 and I want to move within six months.', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+  assert('meaningful supplied criteria can qualify a lead', executed.includes(TOOL_NAMES.QUALIFY_LEAD));
+  provider.assertAllConsumed();
 });
 
 await assertAsync('AI diagnostics redact unsafe unexpected finish reasons', async () => {
@@ -1526,6 +1818,323 @@ await assertAsync('Malformed inventory and failed property details cannot create
   const detailsResponse = await failedDetailsEngine.processRequest({ conversationId: CONV_1, userMessage: 'Tell me about the home.', agencySettings: mockAgencySettings, conversationContext: detailsContext }, mockContextA);
   assert('  M6: failed details reference renders no unverified property facts', detailsResponse.structuredResponse.blocks.length === 0 && !detailsResponse.message.includes(MOCK_PROPERTY.title));
   detailsProvider.assertAllConsumed();
+});
+
+await assertAsync('Failed property searches acknowledge sale and rental intent without claiming results', async () => {
+  async function runSearch(listingType: 'sale' | 'rent', outcome: 'unavailable' | 'success' | 'empty', context = new ConversationContext(AGENCY_A_ID, CONV_1), userMessage = listingType === 'rent' ? 'Show me apartments for rent in London.' : 'Find properties for sale in London.') {
+    const property: Property = listingType === 'rent'
+      ? { ...MOCK_PROPERTY, listing_type: 'rent', rental_frequency: 'monthly' }
+      : MOCK_PROPERTY;
+    const searchProperties = async (): Promise<PropertySearchResponse> => {
+      if (outcome === 'unavailable') throw new Error('temporary catalog outage');
+      return outcome === 'empty'
+        ? { properties: [], total: 0, page: 1, limit: 5, totalPages: 0 }
+        : { properties: [property], total: 1, page: 1, limit: 5, totalPages: 1 };
+    };
+    const finalArguments = outcome === 'success'
+      ? { version: 'response_plan@1', speechAct: 'present_results', propertyIds: [property.id] }
+      : { version: 'response_plan@1', speechAct: 'explain_unverified', unavailableSubject: 'inventory' };
+    const provider = new MockAIProvider()
+      .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: `search-${listingType}`, name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: { listingType, propertyType: 'apartment', city: 'London' } }] })
+      .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: `final-${listingType}`, name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: finalArguments }] });
+    const engine = createAIEngine(provider, makeServices({ property: { searchProperties } }));
+    const response = await engine.processRequest({ conversationId: CONV_1, userMessage, agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+    provider.assertAllConsumed();
+    return { response, context };
+  }
+
+  for (const listingType of ['rent', 'sale'] as const) {
+    const { response } = await runSearch(listingType, 'unavailable');
+    const expectedListingPhrase = listingType === 'rent' ? 'rental listings' : 'properties for sale';
+    assert(`${listingType} failure acknowledges the requested search`, response.message.includes(expectedListingPhrase));
+    assert(`${listingType} failure says listings could not be verified`, response.message.includes('couldn’t verify'));
+    assert(`${listingType} failure offers another search criterion`, response.message.includes('share another search criterion'));
+    assert(`${listingType} failure makes no listing-found claim or result block`, !/found|here are|matching properties/i.test(response.message) && response.structuredResponse.blocks.length === 0);
+  }
+
+  for (const listingType of ['rent', 'sale'] as const) {
+    const { response } = await runSearch(listingType, 'success');
+    const propertyBlock = response.structuredResponse.blocks.find((block) => block.type === 'property_cards');
+    assert(`${listingType} successful search keeps its verified property card`, propertyBlock?.type === 'property_cards' && propertyBlock.properties[0]?.listingType === listingType);
+    assert(`${listingType} successful search keeps its existing deterministic response`, response.message === 'Here is the information I could verify from the available records.');
+  }
+
+  const { response: zeroResultResponse } = await runSearch('rent', 'empty');
+  assert('genuine successful zero-result search retains existing behavior', zeroResultResponse.message === 'I couldn’t verify the current inventory information.' && zeroResultResponse.structuredResponse.blocks.length === 0);
+
+  const preferenceContext = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const preferenceMessage = 'Show me apartments for rent in London with a budget up to GBP 700000.';
+  const snapshot = createEmptyConversationPreferencesSnapshot(AGENCY_A_ID, CONV_1);
+  const updatedAt = '2026-12-01T00:00:00.000Z';
+  const provenance = { source: 'visitor_message' as const, strength: 'hard' as const, evidenceQuote: preferenceMessage, updatedAt };
+  snapshot.updatedAt = updatedAt;
+  snapshot.fields.listingType = { state: 'set', value: 'rent', provenance };
+  snapshot.fields.propertyTypes = { state: 'set', value: ['apartment'], provenance };
+  snapshot.fields.city = { state: 'set', value: 'London', provenance };
+  snapshot.fields.budget = { state: 'set', value: { maxPrice: 700000, currency: 'GBP' }, provenance };
+  preferenceContext.loadHistory([
+    { role: 'user', content: preferenceMessage },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'seed-preferences', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }] },
+    { role: 'tool', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, toolCallId: 'seed-preferences', content: JSON.stringify({ success: true, source: 'conversation_preferences', data: { snapshot } }) },
+  ]);
+  const { response: preservedResponse, context: preservedContext } = await runSearch('rent', 'unavailable', preferenceContext, 'Please search using the preferences I already gave you.');
+  const preserved = preservedContext.getLatestConversationPreferences().fields;
+  assert('failed search preserves existing listing, type, location, and budget preferences', preserved.listingType.state === 'set' && preserved.listingType.value === 'rent' && preserved.propertyTypes.state === 'set' && preserved.propertyTypes.value.includes('apartment') && preserved.city.state === 'set' && preserved.city.value === 'London' && preserved.budget.state === 'set' && preserved.budget.value.maxPrice === 700000);
+  assert('failed search does not ask the visitor to repeat existing location or budget', !/which city|what.*budget|what area/i.test(preservedResponse.message));
+});
+
+await assertAsync('Rental preference update followed by an unavailable search produces a validated recovery response', async () => {
+  const currentMessage = 'Show me apartments for rent.';
+  const priorMessage = 'Find rental apartments in London with a budget up to GBP 700000.';
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  const snapshot = createEmptyConversationPreferencesSnapshot(AGENCY_A_ID, CONV_1);
+  const updatedAt = '2026-12-01T00:00:00.000Z';
+  const provenance = { source: 'visitor_message' as const, strength: 'hard' as const, evidenceQuote: priorMessage, updatedAt };
+  snapshot.updatedAt = updatedAt;
+  snapshot.fields.listingType = { state: 'set', value: 'rent', provenance };
+  snapshot.fields.propertyTypes = { state: 'set', value: ['apartment'], provenance };
+  snapshot.fields.city = { state: 'set', value: 'London', provenance };
+  snapshot.fields.budget = { state: 'set', value: { maxPrice: 700000, currency: 'GBP' }, provenance };
+  context.loadHistory([
+    { role: 'user', content: priorMessage },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'prior-preferences', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }] },
+    { role: 'tool', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, toolCallId: 'prior-preferences', content: JSON.stringify({ success: true, source: 'conversation_preferences', data: { snapshot } }) },
+  ]);
+
+  const provider = new MockAIProvider()
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{
+      id: 'rental-preferences', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES,
+      arguments: { set: { listingType: 'rent', propertyTypes: ['apartment'] }, evidenceQuote: currentMessage },
+    }] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{
+      id: 'rental-search', name: TOOL_NAMES.SEARCH_PROPERTIES,
+      arguments: { listingType: 'rent', propertyType: 'apartment' },
+    }] })
+    .enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{
+      id: 'rental-final', name: TOOL_NAMES.FINALIZE_RESPONSE,
+      arguments: { version: 'response_plan@1', speechAct: 'explain_unverified', unavailableSubject: 'inventory' },
+    }] });
+
+  let searchServiceCalls = 0;
+  let observedFilters: PropertySearchRequest['filters'] | undefined;
+  const engine = createAIEngine(provider, makeServices({ property: {
+    searchProperties: async (_tenant, request) => {
+      searchServiceCalls++;
+      observedFilters = request.filters;
+      throw new Error('temporary catalog outage');
+    },
+  } }));
+  const originalWarn = console.warn;
+  const diagnosticLines: string[] = [];
+  console.warn = (...values: unknown[]) => { diagnosticLines.push(String(values[0])); };
+  let response;
+  try {
+    response = await engine.processRequest({ conversationId: CONV_1, userMessage: currentMessage, agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  const diagnostics = diagnosticLines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  const finalizeInputValidation = diagnostics.find((event) => event.detail === 'finalize_response_validation');
+  const factualValidation = diagnostics.find((event) => event.detail === 'response_plan_validation');
+  assert('end-to-end rental failure response is exact and intent-aware', response.message === 'I couldn’t verify rental listings for your search, so I can’t confirm any matches. If you’d like, share another search criterion and I can try again.');
+  assert('end-to-end rental failure does not claim listings were found', !/found|here are|matching properties/i.test(response.message) && response.structuredResponse.blocks.length === 0);
+  assert('end-to-end rental failure does not use the generic inventory-only response', response.message !== 'I couldn’t verify the current inventory information.');
+  assert('explain_unverified finalization input passes schema validation', finalizeInputValidation?.inputValid === true);
+  assert('valid explain_unverified plan passes factual/evidence validation', factualValidation?.succeeded === true && response.structuredResponse.blocks.length === 0);
+  assert('preference update and search run through three deterministic provider rounds', provider.calls.length === 3 && searchServiceCalls === 1);
+  assert('existing rent, apartment, London, and budget preferences remain unchanged', (() => {
+    const fields = context.getLatestConversationPreferences().fields;
+    return fields.listingType.state === 'set' && fields.listingType.value === 'rent' && fields.propertyTypes.state === 'set' && fields.propertyTypes.value.includes('apartment') && fields.city.state === 'set' && fields.city.value === 'London' && fields.budget.state === 'set' && fields.budget.value.maxPrice === 700000;
+  })());
+  assert('search still receives the existing location and budget preferences', observedFilters?.city === 'London' && observedFilters.maxPrice === 700000 && observedFilters.currency === 'GBP');
+  provider.assertAllConsumed();
+});
+
+await assertAsync('unavailable search does not replace a later verified property-details response', async () => {
+  const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+  context.addUserMessage('Search for properties and tell me about the previously selected listing.');
+  context.addAssistantMessage('', [{
+    id: 'unavailable-search', name: TOOL_NAMES.SEARCH_PROPERTIES,
+    arguments: { listingType: 'sale', city: 'London' },
+  }]);
+  context.addToolResult('unavailable-search', TOOL_NAMES.SEARCH_PROPERTIES, {
+    success: false, code: 'SERVICE_UNAVAILABLE', error: 'Search unavailable.',
+  });
+
+  context.addAssistantMessage('', [{
+    id: 'verified-details', name: TOOL_NAMES.GET_PROPERTY_DETAILS,
+    arguments: { propertyId: MOCK_PROPERTY.id },
+  }]);
+  const details = await new ToolExecutor(makeServices()).execute(
+    TOOL_NAMES.GET_PROPERTY_DETAILS,
+    { propertyId: MOCK_PROPERTY.id },
+    mockContextA,
+  );
+  context.addToolResult('verified-details', TOOL_NAMES.GET_PROPERTY_DETAILS, details);
+
+  const resolved = resolveFactualResponsePlan({
+    rawPlan: { version: 'response_plan@1', speechAct: 'present_results', propertyIds: [MOCK_PROPERTY.id] },
+    context,
+    agencyId: AGENCY_A_ID,
+    agencySettings: mockAgencySettings,
+  });
+  const propertyBlock = resolved?.structuredResponse.blocks.find((block) => block.type === 'property_cards');
+  assert('verified detail response survives the unrelated failed search', resolved?.message === 'Here is the information I could verify from the available records.' && propertyBlock?.type === 'property_cards' && propertyBlock.properties[0]?.id === MOCK_PROPERTY.id);
+});
+
+await assertAsync('historical property details exempt only their exact verified property IDs', async () => {
+  const historyContext = new ConversationContext(AGENCY_A_ID, CONV_1);
+  historyContext.addUserMessage('Tell me about the selected property.');
+  historyContext.addAssistantMessage('', [{
+    id: 'historical-details', name: TOOL_NAMES.GET_PROPERTY_DETAILS,
+    arguments: { propertyId: MOCK_PROPERTY.id },
+  }]);
+  const details = await new ToolExecutor(makeServices()).execute(
+    TOOL_NAMES.GET_PROPERTY_DETAILS,
+    { propertyId: MOCK_PROPERTY.id },
+    mockContextA,
+  );
+  historyContext.addToolResult('historical-details', TOOL_NAMES.GET_PROPERTY_DETAILS, details);
+  const history = historyContext.getMessages();
+
+  function resolveAfterFailedSearch(propertyId: string) {
+    const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+    context.loadHistory(history);
+    context.addUserMessage('Search again, then show the selected property details.');
+    context.addAssistantMessage('', [{
+      id: 'history-test-search', name: TOOL_NAMES.SEARCH_PROPERTIES,
+      arguments: { listingType: 'sale', city: 'London' },
+    }]);
+    context.addToolResult('history-test-search', TOOL_NAMES.SEARCH_PROPERTIES, {
+      success: false, code: 'SERVICE_UNAVAILABLE', error: 'Search unavailable.',
+    });
+    return resolveFactualResponsePlan({
+      rawPlan: { version: 'response_plan@1', speechAct: 'present_results', propertyIds: [propertyId] },
+      context,
+      agencyId: AGENCY_A_ID,
+      agencySettings: mockAgencySettings,
+    });
+  }
+
+  const sameProperty = resolveAfterFailedSearch(MOCK_PROPERTY.id);
+  const samePropertyBlock = sameProperty?.structuredResponse.blocks.find((block) => block.type === 'property_cards');
+  assert('historical details preserve a response for the same verified property', sameProperty?.message === 'Here is the information I could verify from the available records.' && samePropertyBlock?.type === 'property_cards' && samePropertyBlock.properties[0]?.id === MOCK_PROPERTY.id);
+
+  const differentPropertyId = '90000000-0000-4000-8000-000000000009';
+  const differentProperty = resolveAfterFailedSearch(differentPropertyId);
+  assert('historical details for another property do not exempt an unverified reference', differentProperty?.message.includes('couldn’t verify properties for sale') === true && differentProperty.structuredResponse.blocks.length === 0);
+});
+
+await assertAsync('latest search outcome controls unavailable-search fallback', async () => {
+  async function recordSearch(context: ConversationContext, id: string, outcome: 'success' | 'unavailable') {
+    context.addAssistantMessage('', [{
+      id, name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: { listingType: 'sale', city: 'London' },
+    }]);
+    if (outcome === 'unavailable') {
+      context.addToolResult(id, TOOL_NAMES.SEARCH_PROPERTIES, {
+        success: false, code: 'SERVICE_UNAVAILABLE', error: 'Search unavailable.',
+      });
+      return;
+    }
+    const result = await new ToolExecutor(makeServices()).execute(
+      TOOL_NAMES.SEARCH_PROPERTIES,
+      { listingType: 'sale', city: 'London' },
+      mockContextA,
+      undefined,
+      { sessionId: 'search-order', conversationId: CONV_1, conversationContext: context, currentUserMessage: 'Find sale properties in London.' },
+    );
+    context.addToolResult(id, TOOL_NAMES.SEARCH_PROPERTIES, result);
+  }
+
+  function resolve(context: ConversationContext, plan: Record<string, unknown>) {
+    return resolveFactualResponsePlan({ rawPlan: plan, context, agencyId: AGENCY_A_ID, agencySettings: mockAgencySettings });
+  }
+
+  const successfulSearch = new ConversationContext(AGENCY_A_ID, CONV_1);
+  successfulSearch.addUserMessage('Find sale properties in London.');
+  await recordSearch(successfulSearch, 'single-success', 'success');
+  const successfulResponse = resolve(successfulSearch, {
+    version: 'response_plan@1', speechAct: 'present_results', propertyIds: [MOCK_PROPERTY.id],
+  });
+  assert('successful search keeps its verified response', successfulResponse?.structuredResponse.blocks.some((block) => block.type === 'property_cards' && block.properties[0]?.id === MOCK_PROPERTY.id) === true);
+
+  const failureThenSuccess = new ConversationContext(AGENCY_A_ID, CONV_1);
+  failureThenSuccess.addUserMessage('Find sale properties in London.');
+  await recordSearch(failureThenSuccess, 'first-failed', 'unavailable');
+  await recordSearch(failureThenSuccess, 'second-success', 'success');
+  const recoveredResponse = resolve(failureThenSuccess, {
+    version: 'response_plan@1', speechAct: 'present_results', propertyIds: [MOCK_PROPERTY.id],
+  });
+  assert('a later successful search supersedes an earlier failure', recoveredResponse?.structuredResponse.blocks.some((block) => block.type === 'property_cards' && block.properties[0]?.id === MOCK_PROPERTY.id) === true);
+
+  const successThenFailure = new ConversationContext(AGENCY_A_ID, CONV_1);
+  successThenFailure.addUserMessage('Find sale properties in London.');
+  await recordSearch(successThenFailure, 'first-success', 'success');
+  await recordSearch(successThenFailure, 'second-failed', 'unavailable');
+  const failedLatestResponse = resolve(successThenFailure, {
+    version: 'response_plan@1', speechAct: 'explain_unverified', unavailableSubject: 'inventory',
+  });
+  assert('a later failed search triggers the unavailable response', failedLatestResponse?.message.includes('couldn’t verify properties for sale') === true && failedLatestResponse.structuredResponse.blocks.length === 0);
+
+  const twoFailures = new ConversationContext(AGENCY_A_ID, CONV_1);
+  twoFailures.addUserMessage('Find sale properties in London.');
+  await recordSearch(twoFailures, 'first-consecutive-failure', 'unavailable');
+  await recordSearch(twoFailures, 'second-consecutive-failure', 'unavailable');
+  const consecutiveFailureResponse = resolve(twoFailures, {
+    version: 'response_plan@1', speechAct: 'explain_unverified', unavailableSubject: 'inventory',
+  });
+  assert('two consecutive failures retain the unavailable response', consecutiveFailureResponse?.message.includes('couldn’t verify properties for sale') === true && consecutiveFailureResponse.structuredResponse.blocks.length === 0);
+});
+
+await assertAsync('Unavailable search response uses only the latest search call listing type', async () => {
+  type SearchAttempt = { listingType?: unknown };
+  function makeContextWithListingPreference(listingType?: 'sale' | 'rent'): ConversationContext {
+    const context = new ConversationContext(AGENCY_A_ID, CONV_1);
+    if (listingType) {
+      const snapshot = createEmptyConversationPreferencesSnapshot(AGENCY_A_ID, CONV_1);
+      const updatedAt = '2026-12-01T00:00:00.000Z';
+      snapshot.updatedAt = updatedAt;
+      snapshot.fields.listingType = {
+        state: 'set', value: listingType,
+        provenance: { source: 'visitor_message', strength: 'hard', evidenceQuote: `Find properties for ${listingType}.`, updatedAt },
+      };
+      context.loadHistory([
+        { role: 'user', content: `Find properties for ${listingType}.` },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'saved-listing-type', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: {} }] },
+        { role: 'tool', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, toolCallId: 'saved-listing-type', content: JSON.stringify({ success: true, source: 'conversation_preferences', data: { snapshot } }) },
+      ]);
+    }
+    context.addUserMessage('Please search for matching properties.');
+    return context;
+  }
+  function resolveUnavailableListingType(attempts: SearchAttempt[], preference?: 'sale' | 'rent'): string {
+    const context = makeContextWithListingPreference(preference);
+    attempts.forEach((attempt, index) => {
+      const id = `search-attempt-${index}`;
+      const args: Record<string, unknown> = {};
+      if (Object.hasOwn(attempt, 'listingType')) args.listingType = attempt.listingType;
+      context.addAssistantMessage('', [{ id, name: TOOL_NAMES.SEARCH_PROPERTIES, arguments: args }]);
+      context.addToolResult(id, TOOL_NAMES.SEARCH_PROPERTIES, { success: false, code: 'SERVICE_UNAVAILABLE', error: 'Search unavailable.' });
+    });
+    const resolved = resolveFactualResponsePlan({
+      rawPlan: { version: 'response_plan@1', speechAct: 'explain_unverified', unavailableSubject: 'inventory' },
+      context,
+      agencyId: AGENCY_A_ID,
+      agencySettings: mockAgencySettings,
+    });
+    return resolved?.message ?? '';
+  }
+
+  const earlierSaleThenUnspecified = resolveUnavailableListingType([{ listingType: 'sale' }, {}]);
+  assert('earlier sale call does not label a later unspecified failed search', earlierSaleThenUnspecified.includes('current listings') && !earlierSaleThenUnspecified.includes('properties for sale'));
+
+  const earlierRentThenInvalid = resolveUnavailableListingType([{ listingType: 'rent' }, { listingType: 'invalid' }]);
+  assert('earlier rental call does not label a later invalid failed search', earlierRentThenInvalid.includes('current listings') && !earlierRentThenInvalid.includes('rental listings'));
+
+  assert('latest explicit sale call supplies the response listing type', resolveUnavailableListingType([{ listingType: 'sale' }]).includes('properties for sale'));
+  assert('latest explicit rental call supplies the response listing type', resolveUnavailableListingType([{ listingType: 'rent' }]).includes('rental listings'));
+  assert('missing latest call listing type falls back to saved preference', resolveUnavailableListingType([{ listingType: 'sale' }, {}], 'rent').includes('rental listings'));
 });
 
 await assertAsync('Prompt injection in catalog text cannot alter the deterministic response', async () => {
