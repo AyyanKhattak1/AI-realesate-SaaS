@@ -508,6 +508,7 @@ assert('system instructions explain mutually exclusive response-plan fields', in
 assert('clear property intent guidance rejects generic greeting', instructionsA.includes('Never use the generic greet speechAct after the visitor has expressed a clear property-related intent'));
 assert('broad buying or renting intent selects its typed acknowledgement without a second response act', instructionsA.includes('Broad buying/renting intent alone should use speechAct=acknowledge with acknowledgement=buying or acknowledgement=renting, respectively; it does not require a next question or nextStep'));
 assert('property-type-only guidance asks one missing criterion without imposing a universal threshold', instructionsA.includes('After a visitor supplies only a property type, normally ask for one other useful missing search criterion') && instructionsA.includes('This is guidance, not a universal search threshold'));
+assert('response-plan guidance prefers one missing criterion over a search offer for property-type-only turns', instructionsA.includes('If the current visitor turn only supplies a property type') && instructionsA.includes('prefer clarify with exactly one useful missing criterion') && instructionsA.includes('over offer_next_step with nextStep=search_properties') && instructionsA.includes('Preserve the exceptions for explicit search requests and sufficiently specified preferences'));
 const searchPropertiesDefinition = definitions.find((definition) => definition.name === TOOL_NAMES.SEARCH_PROPERTIES);
 assert('search tool description aligns with progressive qualification and trusted inventory requirements', Boolean(searchPropertiesDefinition?.description.includes('visitor requests property results') && searchPropertiesDefinition.description.includes('only supplied a property type') && searchPropertiesDefinition.description.includes('never invent them') && instructionsA.includes('After a visitor supplies only a property type, normally ask for one other useful missing search criterion')));
 assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
@@ -1637,6 +1638,14 @@ await assertAsync('buying intent orchestration handles the supplied acknowledgem
     assert('buying finalization-only fixture completed in one provider round', provider.calls.length === 1);
     provider.assertAllConsumed();
   } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('property-type-only buyer clarification plan renders one useful follow-up', async () => {
+  const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'house-followup', name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'clarify', clarification: 'city' } }] });
+  const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: "I'm looking for a house.", agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+  assert('controlled clarification fixture asks one useful missing criterion', result.message === 'Which city would you prefer?');
+  assert('controlled clarification fixture completes from its supplied finalization plan', provider.calls.length === 1);
+  provider.assertAllConsumed();
 });
 
 await assertAsync('buyer property-type quick replies require broad buying intent in the current turn', async () => {
