@@ -32,7 +32,7 @@ import type { PropertyComparison } from '../../types/property-evidence.ts';
 import type { StructuredChatResponse } from '../../types/chat-response.ts';
 import { ConversationContext } from './conversation-context.ts';
 import { buildSystemInstructions, agencyInstructionConfigFromSettings, type AgencyInstructionConfig } from './system-instructions.ts';
-import { normalizeFinalizeResponseInput, toolRegistry, TOOL_NAMES, MUTATION_TOOLS, type ToolResult } from './tool-registry.ts';
+import { normalizeFinalizeResponseInput, toolRegistry, TOOL_NAMES, MUTATION_TOOLS, updateConversationPreferencesInputSchema, type ToolResult } from './tool-registry.ts';
 import { ToolExecutor, type ToolExecutorServices } from './tool-executor.ts';
 import { resolveFactualResponsePlan, safeFactualResponse, safeResponsePreservingBooking, type ResolvedFactualResponse } from './factual-response.ts';
 import { responsePlanSchema } from '../../lib/validation/chat-response.ts';
@@ -96,6 +96,33 @@ function safeFinalizeValidationDetails(input: unknown) {
     };
   } catch {
     return { available: false, reason: 'diagnostic_inspection_failed' as const };
+  }
+}
+
+const PREFERENCE_DIAGNOSTIC_FIELDS = ['set', 'clear', 'evidenceQuote', 'listingType', 'propertyTypes', 'city', 'community', 'budget', 'minBedrooms', 'maxBedrooms', 'minBathrooms', 'amenities', 'minPrice', 'maxPrice', 'currency'] as const;
+const PREFERENCE_DIAGNOSTIC_FIELD_SET = new Set<string>(PREFERENCE_DIAGNOSTIC_FIELDS);
+function safePreferenceValidationDetails(input: unknown) {
+  try {
+    const object = input !== null && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const receivedFieldTypes: string[] = [];
+    for (const field of ['set', 'clear', 'evidenceQuote'] as const) {
+      const value = object[field];
+      if (Object.hasOwn(object, field)) receivedFieldTypes.push(`${field}:${safeValueType(value)}`);
+    }
+    const set = object.set;
+    if (set !== null && typeof set === 'object' && !Array.isArray(set)) {
+      for (const [field, value] of Object.entries(set as Record<string, unknown>)) {
+        if (PREFERENCE_DIAGNOSTIC_FIELD_SET.has(field) && field !== 'set' && field !== 'clear' && field !== 'evidenceQuote') receivedFieldTypes.push(`set.${field}:${safeValueType(value)}`);
+      }
+    }
+    const parsed = updateConversationPreferencesInputSchema.safeParse(input);
+    const issues = parsed.success ? [] : parsed.error.issues.slice(0, 16).map((issue) => ({
+      code: SAFE_ZOD_ISSUE_CODES.has(issue.code) ? issue.code : 'other',
+      path: issue.path.map((part) => typeof part === 'number' ? 'index' : PREFERENCE_DIAGNOSTIC_FIELD_SET.has(String(part)) ? String(part) : 'unknown_field').slice(0, 6),
+    }));
+    return { receivedFieldTypes: receivedFieldTypes.sort(), issueCodes: [...new Set(issues.map((issue) => issue.code))], issuePaths: issues.map((issue) => `${issue.code}:${issue.path.join('.') || 'root'}`) };
+  } catch {
+    return { available: false as const, reason: 'diagnostic_inspection_failed' as const };
   }
 }
 
@@ -499,7 +526,10 @@ export class AIEngine {
 
           let toolResult: ToolResult;
           if (!validation.success) {
-            diagnose('tool_input_validation', { toolName: safeToolName(toolName), inputValid: false });
+            diagnose('tool_input_validation', {
+              toolName: safeToolName(toolName), inputValid: false,
+              ...(toolName === TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES ? { validationSummary: safePreferenceValidationDetails(rawArgs) } : {}),
+            });
             toolResult = {
               success: false,
               error: validation.error,

@@ -1446,6 +1446,25 @@ await assertAsync('AI diagnostics sanitize malformed finalize batches and unknow
   }
 });
 
+await assertAsync('invalid preference arguments produce field-only sanitized diagnostics', async () => {
+  const originalWarn = console.warn;
+  const lines: string[] = [];
+  console.warn = (...values: unknown[]) => { lines.push(String(values[0])); };
+  const quoteSentinel = 'PRIVATE_EVIDENCE_QUOTE_SENTINEL';
+  try {
+    const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: 'bad-pref', name: TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES, arguments: { set: { propertyTypes: ['house'], budget: { maxPrice: 'PRIVATE_BUDGET_VALUE' } }, privateEvidenceQuote: quoteSentinel } as never }] });
+    await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: 'private visitor message', agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const event = events.find((entry) => entry.detail === 'tool_input_validation' && entry.toolName === TOOL_NAMES.UPDATE_CONVERSATION_PREFERENCES);
+    const summary = event?.validationSummary as { receivedFieldTypes?: string[]; issuePaths?: string[] } | undefined;
+    assert('preference diagnostic identifies nested property type and budget field types', Boolean(summary?.receivedFieldTypes?.includes('set.propertyTypes:array') && summary.receivedFieldTypes.includes('set.budget:object')));
+    assert('preference diagnostic identifies unsupported property type and nested budget paths', Boolean(summary?.issuePaths?.some((path) => path.includes('set.propertyTypes')) && summary.issuePaths.some((path) => path.includes('set.budget.maxPrice'))));
+    assert('preference diagnostic identifies missing evidenceQuote', Boolean(summary?.issuePaths?.some((path) => path.includes('evidenceQuote'))));
+    assert('preference diagnostic excludes raw values, quote and visitor text', !lines.join('\n').includes(quoteSentinel) && !lines.join('\n').includes('PRIVATE_BUDGET_VALUE') && !lines.join('\n').includes('private visitor message'));
+    assert('other tool validation event retains its existing shape', !events.some((entry) => entry.detail === 'tool_input_validation' && entry.toolName === TOOL_NAMES.SEARCH_PROPERTIES && 'validationSummary' in entry));
+  } finally { console.warn = originalWarn; }
+});
+
 await assertAsync('AI diagnostics describe rejected finalize input without logging its values', async () => {
   const originalWarn = console.warn;
   const lines: string[] = [];
