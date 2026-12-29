@@ -1608,7 +1608,7 @@ await assertAsync('buying intent orchestration handles the supplied acknowledgem
     const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: "I'm looking to buy a property.", agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
     const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
     assert('buying validated speech act is acknowledge', plan?.succeeded === true && plan.speechAct === 'acknowledge');
-    assert('buying response specifically acknowledges buying intent', /help you find a property to buy/i.test(result.message));
+    assert('buying response acknowledges intent and asks about property type and bedroom count', /help you find a property to buy.*what kind of property.*studio, flat, house, or something else.*how many bedrooms would you prefer: 1, 2, 3 or more/i.test(result.message));
     assert('buying acknowledgement does not claim an inventory search or available properties', !/found properties|listings are available|searched the catalog/i.test(result.message));
     assert('buying visitor message reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content === "I'm looking to buy a property.") === true);
     assert('buying finalization-only fixture completed in one provider round', provider.calls.length === 1);

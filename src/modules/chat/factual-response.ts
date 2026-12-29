@@ -121,7 +121,7 @@ function renderSpeechAct(plan: ResponsePlan, viewingPropertyTitle?: string): str
     case 'acknowledge':
       if (plan.acknowledgement === 'thanks') return 'You’re welcome. Let me help with the next step.';
       if (plan.acknowledgement === 'request') return 'I understand your request.';
-      if (plan.acknowledgement === 'buying') return 'Absolutely, I’d be happy to help you find a property to buy.';
+      if (plan.acknowledgement === 'buying') return 'Absolutely, I’d be happy to help you find a property to buy! What kind of property are you looking for — a studio, flat, house, or something else? And how many bedrooms would you prefer: 1, 2, 3 or more?';
       if (plan.acknowledgement === 'renting') return 'Absolutely, I’d be happy to help you find a property to rent.';
       return 'Thanks for sharing what you’re looking for.';
     case 'clarify':
