@@ -271,6 +271,11 @@ body {
 .uqab-message-error { margin: 0; color: #9a453b; font-size: 10px; line-height: 1.4; }
 .uqab-retry-link { padding: 2px 0; border: 0; background: transparent; color: #715631; cursor: pointer; font-size: 10px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .uqab-viewing-slots { display: grid; width: min(100%, 330px); gap: 7px; margin: 4px 0; }
+.uqab-quick-replies { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 7px; margin: 4px 0 8px; pointer-events: auto; }
+.uqab-quick-replies button { min-height: 34px; padding: 6px 11px; border: 1px solid #dfe5df; border-radius: 18px; background: #fff; color: #3d5149; cursor: pointer; font-size: 12px; }
+.uqab-quick-replies button:hover:not(:disabled) { border-color: var(--uqab-brand); background: #f3f7f4; }
+.uqab-quick-replies button:focus-visible { outline: 3px solid #ddb773; outline-offset: 2px; }
+.uqab-quick-replies button:disabled { cursor: not-allowed; opacity: .55; }
 .uqab-viewing-slots h3 { margin: 0 0 2px; color: #4e6258; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
 .uqab-viewing-slots button { display: flex; min-height: 42px; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border: 1px solid #ddd8ca; border-radius: 10px; background: #fff; color: #41554b; cursor: pointer; font-size: 11px; text-align: left; }
 .uqab-viewing-slots button:hover { border-color: var(--uqab-brand); background: #fbfaf6; }

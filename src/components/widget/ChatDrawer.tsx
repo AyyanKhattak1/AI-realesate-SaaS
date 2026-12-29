@@ -82,6 +82,8 @@ export function ChatDrawer({ session, onClose, enableContactCapture = true, pres
         canRetry={session.canRetry}
         onRetry={session.retryLastMessage}
         onSelectViewingSlot={(slotId, label) => session.sendMessage(`Please book the verified viewing time ${label}.`, slotId)}
+        quickRepliesDisabled={!session.agency || session.isInitializing || session.isSending || session.canRetry || session.status !== 'ready'}
+        onSelectQuickReply={session.sendMessage}
       />}
 
       {configuredAgencyName && session.messages.length === 0 && <div className="uqab-welcome-actions" aria-label="Suggested questions">

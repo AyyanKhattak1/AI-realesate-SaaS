@@ -177,6 +177,7 @@ const operatingHoursSchema = z.record(z.string().min(1).max(30), z.object({
 export const structuredChatResponseSchema = z.object({
   version: z.literal('chat_response@1'),
   blocks: z.array(z.discriminatedUnion('type', [
+    z.object({ type: z.literal('quick_replies'), promptKey: z.enum(['buyer_property_type']) }).strict(),
     z.object({ type: z.literal('property_cards'), properties: z.array(verifiedPropertyEvidenceSchema).max(20), partial: z.boolean() }).strict(),
     z.object({ type: z.literal('inventory_facets'), facets: inventoryFacetsSchema, snapshotAt: z.string().datetime({ offset: true }) }).strict(),
     z.object({ type: z.literal('property_comparison'), comparison: comparisonSchema }).strict(),

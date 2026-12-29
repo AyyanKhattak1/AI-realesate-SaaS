@@ -17,15 +17,27 @@ interface MessageItemProps {
   canRetry: boolean;
   onRetry: () => Promise<boolean>;
   onSelectViewingSlot: (slotId: string, label: string) => Promise<boolean>;
+  quickRepliesDisabled: boolean;
+  onSelectQuickReply: (message: string) => Promise<boolean>;
 }
 
-export function MessageItem({ message, agencyCurrency, dateLocale, assistantMonogram, canRetry, onRetry, onSelectViewingSlot }: MessageItemProps) {
+const QUICK_REPLY_OPTIONS = {
+  buyer_property_type: [
+    { label: 'Flat / apartment', message: "I'm looking for a flat or apartment." },
+    { label: 'House', message: "I'm looking for a house." },
+    { label: 'Studio', message: "I'm looking for a studio." },
+    { label: 'Something else', message: "I'm looking for something else." },
+  ],
+} as const;
+
+export function MessageItem({ message, agencyCurrency, dateLocale, assistantMonogram, canRetry, onRetry, onSelectViewingSlot, quickRepliesDisabled, onSelectQuickReply }: MessageItemProps) {
   const isUser = message.role === 'user';
   const blocks = !isUser ? message.structuredResponse?.blocks ?? [] : [];
   const evidenceBlock = blocks.find((block) => block.type === 'property_cards');
   const inventoryBlock = blocks.find((block) => block.type === 'inventory_facets');
   const comparisonBlock = blocks.find((block) => block.type === 'property_comparison');
   const slotsBlock = blocks.find((block) => block.type === 'viewing_slots');
+  const quickRepliesBlock = blocks.find((block) => block.type === 'quick_replies');
   const bookingBlock = blocks.find((block) => block.type === 'booking_status');
   const agencyBlock = blocks.find((block) => block.type === 'agency_information');
   const legacyPropertyCards = !message.structuredResponse && !message.legacyResponse && !isUser
@@ -42,6 +54,9 @@ export function MessageItem({ message, agencyCurrency, dateLocale, assistantMono
         </div>
         {evidenceBlock?.type === 'property_cards' && evidenceBlock.properties.map((property) => <VerifiedPropertyCard key={property.id} property={property} />)}
         {evidenceBlock?.type === 'property_cards' && evidenceBlock.partial && <p className="uqab-evidence-partial-note">These are verified listings from the results available for this search; the list may be partial.</p>}
+        {quickRepliesBlock?.type === 'quick_replies' && <div className="uqab-quick-replies" aria-label="Property type options">
+          {QUICK_REPLY_OPTIONS[quickRepliesBlock.promptKey].map((option) => <button key={option.label} type="button" onClick={() => void onSelectQuickReply(option.message)} disabled={quickRepliesDisabled} aria-label={option.label}>{option.label}</button>)}
+        </div>}
         {legacyPropertyCards.map((property) => <PropertyCard key={property.id} property={property} />)}
         {comparisonBlock?.type === 'property_comparison' && <PropertyComparisonView comparison={comparisonBlock.comparison} />}
         {!message.structuredResponse && !message.legacyResponse && message.propertyComparison && <PropertyComparisonView comparison={message.propertyComparison} />}

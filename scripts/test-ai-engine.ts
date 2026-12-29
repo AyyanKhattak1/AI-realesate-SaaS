@@ -1608,12 +1608,27 @@ await assertAsync('buying intent orchestration handles the supplied acknowledgem
     const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: "I'm looking to buy a property.", agencySettings: mockAgencySettings, conversationContext: context }, mockContextA);
     const plan = logs.map((line) => JSON.parse(line) as Record<string, unknown>).find((item) => item.detail === 'response_plan_validation');
     assert('buying validated speech act is acknowledge', plan?.succeeded === true && plan.speechAct === 'acknowledge');
-    assert('buying response acknowledges intent and asks about property type and bedroom count', /help you find a property to buy.*what kind of property.*studio, flat, house, or something else.*how many bedrooms would you prefer: 1, 2, 3 or more/i.test(result.message));
+    assert('buying response asks only about property type', /help you find a property to buy.*what kind of property are you looking for\?$/i.test(result.message) && !/bedroom/i.test(result.message));
+    assert('buying response includes the controlled buyer_property_type quick-reply block', result.structuredResponse.blocks.some((block) => block.type === 'quick_replies' && block.promptKey === 'buyer_property_type'));
     assert('buying acknowledgement does not claim an inventory search or available properties', !/found properties|listings are available|searched the catalog/i.test(result.message));
     assert('buying visitor message reached provider', provider.calls[0]?.messages.some((item) => item.role === 'user' && item.content === "I'm looking to buy a property.") === true);
     assert('buying finalization-only fixture completed in one provider round', provider.calls.length === 1);
     provider.assertAllConsumed();
   } finally { console.warn = originalWarn; }
+});
+
+await assertAsync('buyer property-type quick replies require broad buying intent in the current turn', async () => {
+  const cases = [
+    { id: 'misclassified-buy', userMessage: 'Thank you for your help.', expected: false },
+    { id: 'broad-buy', userMessage: "I'm looking to buy a property.", expected: true },
+  ] as const;
+  for (const scenario of cases) {
+    const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: scenario.id, name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'buying' } }] });
+    const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: scenario.userMessage, agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
+    const hasBuyerQuickReplies = result.structuredResponse.blocks.some((block) => block.type === 'quick_replies' && block.promptKey === 'buyer_property_type');
+    assert(`${scenario.id} quick-reply eligibility is ${scenario.expected}`, hasBuyerQuickReplies === scenario.expected);
+    provider.assertAllConsumed();
+  }
 });
 
 await assertAsync('renting intent and existing acknowledgement categories render through AIEngine', async () => {
@@ -1627,6 +1642,7 @@ await assertAsync('renting intent and existing acknowledgement categories render
     const provider = new MockAIProvider().enqueue({ content: '', finishReason: 'tool_calls', toolCalls: [{ id: scenario.id, name: TOOL_NAMES.FINALIZE_RESPONSE, arguments: { version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: scenario.acknowledgement } }] });
     const result = await createAIEngine(provider, makeServices()).processRequest({ conversationId: CONV_1, userMessage: scenario.message, agencySettings: mockAgencySettings, conversationContext: new ConversationContext(AGENCY_A_ID, CONV_1) }, mockContextA);
     assert(`${scenario.acknowledgement} acknowledgement keeps its established renderer behavior`, scenario.expected.test(result.message));
+    assert(`${scenario.acknowledgement} acknowledgement has no quick replies`, !result.structuredResponse.blocks.some((block) => block.type === 'quick_replies'));
     if (scenario.acknowledgement === 'renting') assert('renting acknowledgement makes no unsupported inventory claim', !/found properties|listings are available|searched the catalog/i.test(result.message));
     provider.assertAllConsumed();
   }

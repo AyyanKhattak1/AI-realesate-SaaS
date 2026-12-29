@@ -15,9 +15,11 @@ interface MessageListProps {
   canRetry: boolean;
   onRetry: () => Promise<boolean>;
   onSelectViewingSlot: (slotId: string, label: string) => Promise<boolean>;
+  quickRepliesDisabled: boolean;
+  onSelectQuickReply: (message: string) => Promise<boolean>;
 }
 
-export function MessageList({ assistantName, agencyName, agencyCurrency, dateLocale, welcomeMessage, assistantMonogram, messages, canRetry, onRetry, onSelectViewingSlot }: MessageListProps) {
+export function MessageList({ assistantName, agencyName, agencyCurrency, dateLocale, welcomeMessage, assistantMonogram, messages, canRetry, onRetry, onSelectViewingSlot, quickRepliesDisabled, onSelectQuickReply }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const previousCountRef = useRef(messages.length);
@@ -58,6 +60,8 @@ export function MessageList({ assistantName, agencyName, agencyCurrency, dateLoc
             canRetry={canRetry && index === messages.length - 1}
             onRetry={onRetry}
             onSelectViewingSlot={onSelectViewingSlot}
+            quickRepliesDisabled={quickRepliesDisabled || index !== messages.length - 1 || message.role !== 'assistant'}
+            onSelectQuickReply={onSelectQuickReply}
           />
         ))}
       </div>

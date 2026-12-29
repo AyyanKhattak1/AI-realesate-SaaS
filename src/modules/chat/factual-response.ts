@@ -121,7 +121,7 @@ function renderSpeechAct(plan: ResponsePlan, viewingPropertyTitle?: string): str
     case 'acknowledge':
       if (plan.acknowledgement === 'thanks') return 'You’re welcome. Let me help with the next step.';
       if (plan.acknowledgement === 'request') return 'I understand your request.';
-      if (plan.acknowledgement === 'buying') return 'Absolutely, I’d be happy to help you find a property to buy! What kind of property are you looking for — a studio, flat, house, or something else? And how many bedrooms would you prefer: 1, 2, 3 or more?';
+      if (plan.acknowledgement === 'buying') return 'Absolutely, I’d be happy to help you find a property to buy! What kind of property are you looking for?';
       if (plan.acknowledgement === 'renting') return 'Absolutely, I’d be happy to help you find a property to rent.';
       return 'Thanks for sharing what you’re looking for.';
     case 'clarify':
@@ -156,6 +156,13 @@ function renderSpeechAct(plan: ResponsePlan, viewingPropertyTitle?: string): str
     case 'present_results':
       return 'Here is the information I could verify from the available records.';
   }
+}
+
+function currentTurnExpressesBroadBuyingIntent(context: ConversationContext): boolean {
+  const messages = context.getActiveTurnMessages();
+  const currentUserMessage = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  return /\b(?:i(?:'m| am) looking to buy|i want to buy|i(?:'m| am) interested in buying)\b/i.test(currentUserMessage) &&
+    !/\b(?:find|show|search for|look for)\b/i.test(currentUserMessage);
 }
 
 /** Validates a model response plan, resolves all references from server-owned state, and builds output without model-supplied facts. */
@@ -255,6 +262,10 @@ export function resolveFactualResponsePlan(params: {
       defaultCurrency: params.agencySettings.default_currency,
       operatingHours: params.agencySettings.operating_hours,
     });
+  }
+
+  if (plan.speechAct === 'acknowledge' && plan.acknowledgement === 'buying' && currentTurnExpressesBroadBuyingIntent(params.context)) {
+    blocks.push({ type: 'quick_replies', promptKey: 'buyer_property_type' });
   }
 
   if (blocks.length > 8) return null;

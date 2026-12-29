@@ -55,6 +55,7 @@ export interface ResponsePlan {
 }
 
 export type StructuredChatResponseBlock =
+  | { type: 'quick_replies'; promptKey: 'buyer_property_type' }
   | { type: 'property_cards'; properties: VerifiedPropertyEvidence[]; partial: boolean }
   | { type: 'inventory_facets'; facets: InventoryFacetsResult; snapshotAt: string }
   | { type: 'property_comparison'; comparison: PropertyComparison }
