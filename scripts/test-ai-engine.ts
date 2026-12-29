@@ -507,6 +507,7 @@ assert('finalize_response description explains mutually exclusive speech-act fie
 assert('system instructions explain mutually exclusive response-plan fields', instructionsA.includes('exactly one approved speechAct') && instructionsA.includes('never combine acknowledgement and nextStep') && instructionsA.includes('omit acknowledgement'));
 assert('clear property intent guidance rejects generic greeting', instructionsA.includes('Never use the generic greet speechAct after the visitor has expressed a clear property-related intent'));
 assert('broad buying or renting intent selects its typed acknowledgement without a second response act', instructionsA.includes('Broad buying/renting intent alone should use speechAct=acknowledge with acknowledgement=buying or acknowledgement=renting, respectively; it does not require a next question or nextStep'));
+assert('property-type-only guidance asks one missing criterion without imposing a universal threshold', instructionsA.includes('After a visitor supplies only a property type, normally ask for one other useful missing search criterion') && instructionsA.includes('This is guidance, not a universal search threshold'));
 assert('response plan accepts acknowledge with acknowledgement', responsePlanSchema.safeParse({ version: 'response_plan@1', speechAct: 'acknowledge', acknowledgement: 'thanks' }).success);
 for (const speechAct of ['greet', 'acknowledge', 'clarify', 'explain_unverified', 'offer_next_step', 'present_results'] as const) {
   const validByAct = {
