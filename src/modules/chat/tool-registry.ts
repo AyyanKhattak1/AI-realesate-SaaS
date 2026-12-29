@@ -272,7 +272,8 @@ const TOOL_DEFINITIONS: AIToolDefinition[] = [
     name: TOOL_NAMES.SEARCH_PROPERTIES,
     description:
       'Searches the agency\'s property catalog using structured filters. ' +
-      'IMPORTANT: Always call this tool to retrieve properties — never invent listings.',
+      'Call when the visitor requests property results or the available preferences support a meaningful search. If the visitor has only supplied a property type during progressive qualification, normally ask one useful missing criterion first, unless they explicitly request results or the available context is sufficient. Do not apply a universal required-filter threshold. ' +
+      'Property listings and factual property details must come from trusted inventory tools; never invent them.',
     parameters: {
       type: 'object',
       description: 'Filters to narrow the property search',
